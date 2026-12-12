@@ -111,7 +111,7 @@ fn test_build_query_suffix_with_range() {
     let result = Repo::build_query_suffix(&params, allowed_columns, filter_columns);
     assert!(result.is_ok());
     let suffix = result.unwrap();
-    assert!(suffix.contains("LIMIT 10 START 0"));
+    assert_eq!(suffix, " ORDER BY id ASC LIMIT 10 START 0");
 }
 
 #[test]
@@ -153,8 +153,7 @@ fn test_build_query_suffix_with_filter_sorting_and_range() {
     assert!(result.is_ok());
     let suffix = result.unwrap();
     assert!(suffix.contains("WHERE"));
-    assert!(suffix.contains("ORDER BY"));
-    assert!(suffix.contains("LIMIT"));
+    assert!(suffix.ends_with(" ORDER BY name ASC, id ASC LIMIT 10 START 0"));
 }
 
 #[test]

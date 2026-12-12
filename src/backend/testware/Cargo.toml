@@ -21,6 +21,8 @@ rustls.workspace = true
 
 # Security
 argon2.workspace = true
+aws-lc-rs = { version = "1.18.1", default-features = false }
+pem = "3.0.6"
 
 # Tracing
 tracing.workspace = true

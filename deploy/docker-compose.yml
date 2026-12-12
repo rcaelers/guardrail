@@ -70,13 +70,15 @@ services:
 
   surrealdb:
     container_name: surrealdb
-    image: docker.io/surrealdb/surrealdb:latest
+    image: docker.io/surrealdb/surrealdb:v4.1.0
     user: '0:0'
     ports:
       - 8000:8000
     volumes:
       - surrealdb-storage:/data
-    command: start --user root --pass ${SURREALDB_ROOT_PASSWORD} rocksdb:/data/srdb.db
+    command: start --user root --pass ${SURREALDB_ROOT_PASSWORD} surrealkv:///data/srdb.db
+    environment:
+      - SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -98,11 +100,11 @@ services:
       surrealdb:
         condition: service_healthy
     environment:
-      DATABASE_HOST: ws://surrealdb:8000
-      DATABASE_NAMESPACE: guardrail
-      DATABASE_NAME: guardrail
-      DATABASE_USER: root
-      DATABASE_PASSWORD: ${SURREALDB_ROOT_PASSWORD}
+      SURREALDB_HOST: ws://surrealdb:8000
+      SURREALDB_NAMESPACE: guardrail
+      SURREALDB_NAME: guardrail
+      SURREALDB_USER: root
+      SURREALDB_PASSWORD: ${SURREALDB_ROOT_PASSWORD}
     command:
       - sh
       - -c

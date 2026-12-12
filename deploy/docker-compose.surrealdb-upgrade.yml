@@ -1,0 +1,78 @@
+volumes:
+  rocksdb:
+  upgrade:
+
+services:
+  source:
+    image: docker.io/surrealdb/surrealdb:v3.3.5
+    user: '0:0'
+    command: ['start', '--user', 'root', '--pass', 'rehearsal', 'rocksdb:///data']
+    volumes:
+      - rocksdb:/data
+    healthcheck:
+      test: ['CMD', '/surreal', 'is-ready']
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  copy-data:
+    image: docker.io/library/busybox:stable
+    volumes:
+      - rocksdb:/source:ro
+      - upgrade:/target
+    command: ['sh', '-ec', 'test -f /source/CURRENT && cp -a /source/. /target/ && chown -R 65532:65532 /target']
+
+  surrealdb:
+    image: docker.io/surrealdb/surrealdb:v4.1.0
+    command: ['start', '--user', 'root', '--pass', 'rehearsal', 'surrealkv:///data']
+    environment:
+      - SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X
+    volumes:
+      - upgrade:/data
+    healthcheck:
+      test: ['CMD', '/surreal', 'is-ready']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  schema-v3:
+    build:
+      context: ..
+      dockerfile: Containerfile.schema-sync
+      args:
+        SURREALKIT_VERSION: 0.7.0
+    environment:
+      DATABASE_HOST: ws://source:8000
+      DATABASE_NAMESPACE: guardrail
+      DATABASE_NAME: guardrail
+      DATABASE_USER: root
+      DATABASE_PASSWORD: rehearsal
+
+  schema-v4:
+    build:
+      context: ..
+      dockerfile: Containerfile.schema-sync
+    environment:
+      SURREALDB_HOST: ws://surrealdb:8000
+      SURREALDB_NAMESPACE: guardrail
+      SURREALDB_NAME: guardrail
+      SURREALDB_USER: root
+      SURREALDB_PASSWORD: rehearsal
+
+  sql:
+    image: docker.io/curlimages/curl:8.22.0
+    entrypoint:
+      - curl
+      - --fail-with-body
+      - --silent
+      - --show-error
+      - --user
+      - root:rehearsal
+      - --header
+      - 'Accept: application/json'
+      - --header
+      - 'surreal-ns: guardrail'
+      - --header
+      - 'surreal-db: guardrail'
+      - --data-binary
+      - '@-'

@@ -10,7 +10,8 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf \
     https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
     | sh
 
-RUN /root/.cargo/bin/cargo-binstall --no-confirm --version 0.7.0 surrealkit
+ARG SURREALKIT_VERSION=1.0.0-rc.3
+RUN /root/.cargo/bin/cargo-binstall --no-confirm --version "${SURREALKIT_VERSION}" surrealkit
 
 ##
 ## Runtime

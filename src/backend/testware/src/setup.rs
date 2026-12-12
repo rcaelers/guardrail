@@ -1,17 +1,32 @@
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
+
+use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 use tracing_subscriber::EnvFilter;
 
-/// The Ed25519 public key used in tests (matches TEST_PRIVATE_KEY below).
-pub const TEST_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\
-                               MCowBQYDK2VwAyEAJuN0TiFkCg0HnTjpisG1gfVY7XjKsFGuRm1JVmqkt74=\
-                               -----END PUBLIC KEY-----";
+pub struct TestKeyPair {
+    pub public_key: String,
+    pub private_key: String,
+}
 
-/// The Ed25519 private key used in tests (matches TEST_PUBLIC_KEY above).
-pub const TEST_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\
-                                    MC4CAQAwBQYDK2VwBCIEILRksnzl63UUib+nmLsATtXc/EjOHMaMgJu+nbpiX068\
-                                    -----END PRIVATE KEY-----";
+impl TestKeyPair {
+    pub fn generate() -> Self {
+        let pair = Ed25519KeyPair::generate().expect("Failed to generate test signing key");
+        let public = AsDer::<PublicKeyX509Der>::as_der(pair.public_key())
+            .expect("Failed to encode test public key");
+        let private = pair
+            .to_pkcs8v1()
+            .expect("Failed to encode test private key");
+        Self {
+            public_key: pem::encode(&pem::Pem::new("PUBLIC KEY", public.as_ref())),
+            private_key: pem::encode(&pem::Pem::new("PRIVATE KEY", private.as_ref())),
+        }
+    }
+}
+
+pub static TEST_KEYS: LazyLock<TestKeyPair> = LazyLock::new(TestKeyPair::generate);
 
 pub struct TestSetup;
 
@@ -52,12 +67,13 @@ impl TestSetup {
         let schema = include_str!("../../../../database/schema/guardrail.surql");
         db.query(schema)
             .await
+            .and_then(|result| result.check())
             .expect("Failed to apply SurrealDB schema");
 
         // Define the JWT-based record access method (mirrors init_guardrail_db)
         db.query(format!(
             r#"DEFINE ACCESS OVERWRITE guardrail_api ON DATABASE TYPE RECORD
-                WITH JWT ALGORITHM EDDSA KEY '{TEST_PUBLIC_KEY}'
+                WITH JWT ALGORITHM EDDSA KEY '{public_key}'
                 AUTHENTICATE {{
                     IF $auth.id {{
                         RETURN $auth.id;
@@ -69,9 +85,11 @@ impl TestSetup {
                         RETURN type::record('users', $token.username);
                     }};
                 }}
-                DURATION FOR SESSION 1h"#
+                DURATION FOR SESSION 1h"#,
+            public_key = TEST_KEYS.public_key,
         ))
         .await
+        .and_then(|result| result.check())
         .expect("Failed to define JWT access method");
 
         db
