@@ -1,3 +1,4 @@
+pub mod datetime;
 pub mod import_failure;
 pub mod jobs;
 pub mod product_info;

@@ -243,11 +243,14 @@ async fn test_update_non_existent() {
     let non_existent_product = Product {
         id: non_existent_id,
         name: "NonExistentProduct".to_string(),
+        slug: String::new(),
         description: "This product does not exist".to_string(),
+        public: false,
         accepting_crashes: true,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
-        ..Default::default()
+        product_token: String::new(),
+        metadata: serde_json::Value::Null,
+        created_at: time::OffsetDateTime::now_utc(),
+        updated_at: time::OffsetDateTime::now_utc(),
     };
 
     let result = ProductRepo::update(&db, non_existent_product).await;

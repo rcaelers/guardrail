@@ -423,14 +423,14 @@ fn warn_token_last_used_update_failed(err: impl std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     fn api_token(id: &str, product_id: Option<&str>) -> ApiToken {
         ApiToken {
             id: id.to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
             description: "test".to_string(),
             token_id: Uuid::new_v4(),
             token_hash: "hash".to_string(),

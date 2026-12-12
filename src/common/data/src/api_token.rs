@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub const ENTITLEMENT_INVITATION_CREATE: &str = "invitation-create";
@@ -19,8 +19,10 @@ pub const ENTITLEMENT_CRASH_MERGE: &str = "crash-merge";
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ApiToken {
     pub id: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
     pub description: String,
     pub token_id: Uuid,
     pub token_hash: String,
@@ -29,8 +31,10 @@ pub struct ApiToken {
     #[serde(default)]
     pub user_id: Option<String>,
     pub entitlements: Vec<String>,
-    pub last_used_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub is_active: bool,
 }
 
@@ -42,7 +46,8 @@ pub struct NewApiToken {
     pub product_id: Option<String>,
     pub user_id: Option<String>,
     pub entitlements: Vec<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub is_active: bool,
 }
 
@@ -71,7 +76,7 @@ impl ApiToken {
         }
 
         if let Some(expires_at) = self.expires_at {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             if expires_at < now {
                 return false;
             }

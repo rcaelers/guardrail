@@ -31,7 +31,7 @@ tracing-log.workspace = true
 
 # Misc
 async-trait.workspace = true
-chrono.workspace = true
+time.workspace = true
 data-encoding.workspace = true
 fancy-regex.workspace = true
 futures.workspace = true

@@ -3,7 +3,7 @@
 use axum::extract::DefaultBodyLimit;
 use axum::http::{Request, StatusCode};
 use axum::{Router, body::Body};
-use chrono::Utc;
+use time::OffsetDateTime;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
 use serde_json::json;
@@ -707,7 +707,7 @@ async fn test_symbol_upload_expired_entitlement() {
         product_id: Some(product.id.to_string()),
         user_id: None,
         entitlements: vec!["symbol-upload".to_string()],
-        expires_at: Some(Utc::now() - chrono::Duration::days(1)),
+        expires_at: Some(OffsetDateTime::now_utc() - time::Duration::days(1)),
         is_active: true,
     };
     ApiTokenRepo::create(&db, new_token)
@@ -754,7 +754,7 @@ async fn test_symbol_upload_inactive_entitlement() {
         product_id: Some(product.id.to_string()),
         user_id: None,
         entitlements: vec!["symbol-upload".to_string()],
-        expires_at: Some(Utc::now() + chrono::Duration::days(1)),
+        expires_at: Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
         is_active: false,
     };
     ApiTokenRepo::create(&db, new_token)
@@ -798,7 +798,7 @@ async fn test_symbol_upload_other_product() {
         product_id: Some(product.id.to_string()),
         user_id: None,
         entitlements: vec!["symbol-upload".to_string()],
-        expires_at: Some(Utc::now() + chrono::Duration::days(1)),
+        expires_at: Some(OffsetDateTime::now_utc() + time::Duration::days(1)),
         is_active: true,
     };
     ApiTokenRepo::create(&db, new_token)

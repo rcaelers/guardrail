@@ -7,6 +7,7 @@ use rhai::Engine;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::{debug, error, info, instrument};
 
 use crate::annotations::{AnnotationEntry, TrackedAnnotations};
@@ -438,7 +439,7 @@ impl MinidumpApi {
 
         let mut crash_info = CrashInfo {
             crash_id: crash_id.clone(),
-            submission_timestamp: chrono::Utc::now().to_rfc3339(),
+            submission_timestamp: common::datetime::now_rfc3339(),
             product: None,
             minidump: None,
             attachments: Vec::new(),
@@ -676,10 +677,10 @@ impl MinidumpApi {
             }
         });
 
-        engine.register_fn("timestamp", || chrono::Utc::now().timestamp());
+        engine.register_fn("timestamp", || OffsetDateTime::now_utc().unix_timestamp());
         engine.register_fn("parse_iso8601", |s: &str| -> rhai::Dynamic {
-            match chrono::DateTime::parse_from_rfc3339(s) {
-                Ok(dt) => dt.timestamp().into(),
+            match OffsetDateTime::parse(s, &Rfc3339) {
+                Ok(dt) => dt.unix_timestamp().into(),
                 Err(_) => rhai::Dynamic::UNIT,
             }
         });

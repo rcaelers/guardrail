@@ -1,4 +1,3 @@
-use chrono::Utc;
 use common::import_failure::{ImportFailure, ImportFailureStatus, ImportKind};
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path};
 use serde_json::Value;
@@ -71,7 +70,7 @@ pub async fn record(
     let source = read_json(storage, &source_path).await?;
     let (product_id, subject) = context(kind, id, &source)?;
     let existing = load(storage, kind, id).await;
-    let now = Utc::now().to_rfc3339();
+    let now = common::datetime::now_rfc3339();
     let failure = ImportFailure {
         id: id.to_string(),
         kind,

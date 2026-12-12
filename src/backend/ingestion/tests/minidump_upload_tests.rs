@@ -4,7 +4,6 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{Request, StatusCode};
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use chrono::Utc;
 use common::product_info::{CachedValidationScript, ProductInfo};
 use futures::TryStreamExt;
 use object_store::path::Path;
@@ -142,7 +141,7 @@ impl<'a> Default for MinidumpBodyConfig<'a> {
             boundary: "----WebKitFormBoundary7MA4YWxkTrZu0gW",
             product: Some("TestProduct"),
             version: Some("1.0.0"),
-            build_date: Some(Utc::now().to_rfc3339()),
+            build_date: Some(common::datetime::now_rfc3339()),
             extra: None,
             content: "MINIDUMP DATA",
             channel: Some("test-channel"),

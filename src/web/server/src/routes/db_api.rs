@@ -18,11 +18,11 @@ use axum::{
     response::Response,
     routing::{delete, get, patch, post},
 };
-use chrono::{Duration, Utc};
 use common::import_failure::{
     ACTIVE_IMPORT_RETRY_SECONDS, ImportFailure, ImportFailureStatus, ImportKind,
     STALLED_IMPORT_AGE_SECONDS,
 };
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use data::crash_group::{MergeSide, merge_blocker};
 use futures::StreamExt;
 use object_store::{ObjectStoreExt, path::Path as ObjectPath};
@@ -1830,7 +1830,7 @@ async fn list_groups(
         .as_deref()
         .filter(|v| *v != "all" && !v.is_empty());
     let crash_level_filter = only_user_text || version_filter.is_some();
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     for r in rep_rows {
         if let Some(v) = r.get("version").and_then(|v| v.as_str())
@@ -1878,9 +1878,9 @@ async fn list_groups(
 
         // 30D trend: 14 two-day buckets; bucket 0 = oldest, 13 = most recent
         if let Some(created_str) = r.get("created_at").and_then(|v| v.as_str())
-            && let Ok(ts) = created_str.parse::<chrono::DateTime<Utc>>()
+            && let Ok(ts) = OffsetDateTime::parse(created_str, &Rfc3339)
         {
-            let days_ago = (now - ts).num_days();
+            let days_ago = (now - ts).whole_days();
             if (0..28).contains(&days_ago) {
                 let bucket = (13 - days_ago / 2) as usize;
                 trends.entry(gid.clone()).or_insert([0u64; 14])[bucket] += 1;
@@ -2746,7 +2746,7 @@ async fn add_note(
         .and_then(|r| r.get("pid").and_then(|v| v.as_str()).map(String::from))
         .ok_or_else(|| not_found(&id))?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = common::datetime::now_rfc3339();
     run_value(
         &db,
         "CREATE annotations CONTENT {
@@ -2912,11 +2912,10 @@ fn import_object_id(path: &ObjectPath) -> Option<String> {
         .map(str::to_string)
 }
 
-fn import_retry_active(failure: &ImportFailure, now: chrono::DateTime<Utc>) -> bool {
-    let Ok(last_failure) = chrono::DateTime::parse_from_rfc3339(&failure.last_failed_at) else {
+fn import_retry_active(failure: &ImportFailure, now: OffsetDateTime) -> bool {
+    let Ok(last_failure) = OffsetDateTime::parse(&failure.last_failed_at, &Rfc3339) else {
         return false;
     };
-    let last_failure = last_failure.with_timezone(&Utc);
     let grace = match failure.status {
         // Curator's automatic retry policy finishes in roughly 30 seconds.
         ImportFailureStatus::Failed => ACTIVE_IMPORT_RETRY_SECONDS,
@@ -2950,7 +2949,7 @@ async fn import_failures(
     }
 
     let product_key = repos::record_key(product_id);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let stalled_before = now - Duration::seconds(STALLED_IMPORT_AGE_SECONDS);
     let mut entries = Vec::new();
     for (kind, prefix) in [
@@ -3010,7 +3009,9 @@ async fn import_failures(
                     last_failed_at: failure.last_failed_at,
                     retryable: !retrying,
                 });
-            } else if meta.last_modified <= stalled_before {
+            } else if common::datetime::object_modified_at_nanos(&meta)
+                <= stalled_before.unix_timestamp_nanos()
+            {
                 let at = meta.last_modified.to_rfc3339();
                 entries.push(ImportLogEntry {
                     id,
@@ -3028,7 +3029,9 @@ async fn import_failures(
             }
         }
     }
-    entries.sort_by(|left, right| right.last_failed_at.cmp(&left.last_failed_at));
+    entries.sort_by_cached_key(|entry| {
+        std::cmp::Reverse(OffsetDateTime::parse(&entry.last_failed_at, &Rfc3339).ok())
+    });
     Ok(entries)
 }
 

@@ -2,7 +2,6 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::Utc;
 use futures::TryStreamExt;
 use object_store::ObjectStore;
 use object_store::path::Path;
@@ -462,7 +461,7 @@ async fn test_e2e_crash_flow() {
     let router = harness.ingestion.router().await;
     let boundary = "----E2ETestBoundary";
     let minidump_bytes = read_test_minidump();
-    let build_date = Utc::now().to_rfc3339();
+    let build_date = common::datetime::now_rfc3339();
 
     let body = build_multipart_body(
         boundary,
@@ -551,7 +550,7 @@ async fn test_e2e_crash_flow_with_attachments() {
     let router = harness.ingestion.router().await;
     let boundary = "----E2EAttachBoundary";
     let minidump_bytes = read_test_minidump();
-    let build_date = Utc::now().to_rfc3339();
+    let build_date = common::datetime::now_rfc3339();
 
     // Build multipart body with both minidump and a log attachment
     let mut body = Vec::new();

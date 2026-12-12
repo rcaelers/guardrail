@@ -31,7 +31,6 @@ apalis-redis.workspace = true
 redis.workspace = true
 
 # Misc
-chrono.workspace = true
 futures.workspace = true
 object_store.workspace = true
 uuid.workspace = true

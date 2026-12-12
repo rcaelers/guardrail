@@ -31,7 +31,6 @@ tracing-log.workspace = true
 
 # Misc
 async-trait.workspace = true
-chrono.workspace = true
 data-encoding.workspace = true
 rand.workspace = true
 thiserror.workspace = true

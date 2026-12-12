@@ -24,7 +24,6 @@ apalis.workspace = true
 apalis-redis.workspace = true
 axum.workspace = true
 axum-server.workspace = true
-chrono.workspace = true
 clap.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true

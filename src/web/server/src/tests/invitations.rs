@@ -865,10 +865,12 @@ async fn test_redeem_invite_json_new_user() {
 
     // Use non-empty grants so the grants mapping closure (lines 321-323) is exercised.
     let pid = &f.products[0].id;
+    let expires_at = "2099-12-01T04:05:06.123456789+0230";
     let (inv_id, code) = api_create_invitation(
         &app,
         &f.admin,
-        json!({"is_admin": false, "grants": [{"product_id": pid, "role": "readonly"}]}),
+        json!({"is_admin": false, "expires_at": expires_at,
+               "grants": [{"product_id": pid, "role": "readonly"}]}),
     )
     .await;
 
@@ -887,6 +889,14 @@ async fn test_redeem_invite_json_new_user() {
         .unwrap();
     assert_eq!(invitation.accepted_username.as_deref(), Some("newuser"));
     assert_eq!(invitation.accepted_email.as_deref(), Some("newuser@x.com"));
+    assert_eq!(
+        invitation.expires_at.unwrap(),
+        time::OffsetDateTime::parse(
+            "2099-12-01T01:35:06.123456789Z",
+            &time::format_description::well_known::Rfc3339
+        )
+        .unwrap()
+    );
 }
 
 // API calls:

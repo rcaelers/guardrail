@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 use surrealdb::IndexedResults;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
+use surrealdb::types::Datetime;
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::error::{RepoError, handle_surreal_error};
@@ -25,6 +27,15 @@ use common::QueryParams;
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub db: Surreal<Any>,
+}
+
+pub(crate) fn db_datetime(value: Option<OffsetDateTime>) -> Result<Option<Datetime>, RepoError> {
+    value
+        .map(|value| {
+            Datetime::from_timestamp(value.unix_timestamp(), value.nanosecond())
+                .ok_or_else(|| RepoError::DatabaseError("datetime is out of range".into()))
+        })
+        .transpose()
 }
 
 /// Extract a single optional result from a SurrealDB query response.

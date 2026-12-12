@@ -58,7 +58,7 @@ impl InvitationRepo {
                  RETURN *, meta::id(id) as id",
             )
             .bind(("id", record_key(id)))
-            .bind(("expires_at", update.expires_at))
+            .bind(("expires_at", crate::db_datetime(update.expires_at)?))
             .bind(("max_uses", update.max_uses))
             .bind(("is_admin", update.is_admin))
             .bind((
@@ -148,7 +148,7 @@ impl InvitationRepo {
             .bind(("code", code))
             .bind(("created_by", invitation.created_by))
             .bind(("email_to", invitation.email_to))
-            .bind(("expires_at", invitation.expires_at))
+            .bind(("expires_at", crate::db_datetime(invitation.expires_at)?))
             .bind(("max_uses", invitation.max_uses))
             .bind(("is_admin", invitation.is_admin))
             .bind((

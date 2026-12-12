@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
 use surrealdb::types::{RecordId, ToSql};
@@ -42,7 +42,7 @@ pub fn make_jwt(
 ) -> Result<String, jsonwebtoken::errors::Error> {
     let validity = settings.database.jwk.token_validity_in_minutes;
     let validity = if validity > 0 { validity } else { 60 };
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let claims = JwtClaims {
         username: username.to_string(),
         user_id: user_id.map(String::from),
@@ -50,8 +50,8 @@ pub fn make_jwt(
         sub: username.to_string(),
         iss: "guardrail".to_string(),
         aud: "guardrail".to_string(),
-        exp: (now + Duration::minutes(validity)).timestamp(),
-        iat: now.timestamp(),
+        exp: (now + Duration::minutes(validity)).unix_timestamp(),
+        iat: now.unix_timestamp(),
         ac: SURREAL_ACCESS_METHOD.to_string(),
         ns: settings.database.namespace.clone(),
         db: settings.database.database.clone(),

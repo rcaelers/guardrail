@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct EmailSettings {
@@ -23,7 +23,7 @@ pub struct MinidumpSettings {
     pub mandatory_annotations: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ProductSettings {
     pub id: String,
     pub product_id: String,
@@ -32,6 +32,22 @@ pub struct ProductSettings {
     pub processor: ProcessorSettings,
     #[serde(default)]
     pub minidump: MinidumpSettings,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+impl Default for ProductSettings {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            product_id: String::new(),
+            email: EmailSettings::default(),
+            processor: ProcessorSettings::default(),
+            minidump: MinidumpSettings::default(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
 }

@@ -447,7 +447,7 @@ impl SymbolsApi {
         validate_api_token_for_product(&api_token, &product, &product.name)?;
 
         let mut symbols_info = SymbolsInfo {
-            submission_timestamp: chrono::Utc::now().to_rfc3339(),
+            submission_timestamp: common::datetime::now_rfc3339(),
             annotations: std::collections::HashMap::new(),
             ..Default::default()
         };

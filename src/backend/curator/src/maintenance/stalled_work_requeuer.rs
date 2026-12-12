@@ -1,6 +1,6 @@
 use apalis::prelude::*;
 use apalis_redis::RedisStorage;
-use chrono::{DateTime, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use common::import_failure::ImportKind;
 use common::jobs::MinidumpJob;
 use futures::stream::TryStreamExt;
@@ -88,7 +88,7 @@ impl StalledWorkRequeuer {
         targets: &RequeueTargets,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         info!("Starting requeue of stalled work");
-        let cutoff = Utc::now() - STALE_AFTER;
+        let cutoff = OffsetDateTime::now_utc() - STALE_AFTER;
         let mut targets = targets.clone();
         // Work that should have been done by now; reported by the curator's
         // /pipeline check. Recorded import failures wait for a retry from the UI.
@@ -127,12 +127,12 @@ impl StalledWorkRequeuer {
     async fn find_stalled(
         storage: &Arc<dyn ObjectStore>,
         stage: Stage,
-        cutoff: DateTime<Utc>,
+        cutoff: OffsetDateTime,
     ) -> Result<Vec<String>, object_store::Error> {
         let mut ids = Vec::new();
         let mut listing = storage.list(Some(&Path::from(stage.prefix())));
         while let Some(meta) = listing.try_next().await? {
-            if meta.last_modified >= cutoff {
+            if common::datetime::object_modified_at_nanos(&meta) >= cutoff.unix_timestamp_nanos() {
                 continue;
             }
             if let Some(id) = stalled_id(stage, meta.location.as_ref()) {

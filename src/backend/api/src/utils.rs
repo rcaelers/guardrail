@@ -152,7 +152,7 @@ mod tests {
     use axum::extract::{FromRequest, Multipart};
     use axum::http::{Request, header::CONTENT_TYPE};
     use bytes::Bytes;
-    use chrono::Utc;
+    use time::OffsetDateTime;
     use futures::{TryStreamExt, stream};
     use object_store::memory::InMemory;
     use uuid::Uuid;
@@ -160,8 +160,8 @@ mod tests {
     fn token(product_id: Option<&str>) -> ApiToken {
         ApiToken {
             id: "api_tokens:test".to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
             description: "test".to_string(),
             token_id: Uuid::new_v4(),
             token_hash: "hash".to_string(),
@@ -184,8 +184,8 @@ mod tests {
             accepting_crashes: true,
             product_token: String::new(),
             metadata: serde_json::json!({}),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 

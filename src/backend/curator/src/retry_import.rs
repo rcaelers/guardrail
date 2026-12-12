@@ -3,12 +3,12 @@ use std::sync::Arc;
 use apalis::prelude::*;
 use apalis_redis::RedisStorage;
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use common::import_failure::{
     ACTIVE_IMPORT_RETRY_SECONDS, ImportFailure, ImportFailureStatus, ImportKind,
     STALLED_IMPORT_AGE_SECONDS,
 };
 use common::jobs::{ImportCrashJob, ImportSymbolJob, RetryImportJob};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::{info, warn};
 
 use crate::error::JobError;
@@ -84,14 +84,14 @@ impl RetryImportProcessor {
     }
 
     fn active(failure: &ImportFailure) -> bool {
-        let Ok(last_failure) = chrono::DateTime::parse_from_rfc3339(&failure.last_failed_at) else {
+        let Ok(last_failure) = OffsetDateTime::parse(&failure.last_failed_at, &Rfc3339) else {
             return false;
         };
         let grace = match failure.status {
             ImportFailureStatus::Failed => ACTIVE_IMPORT_RETRY_SECONDS,
             ImportFailureStatus::Retrying => STALLED_IMPORT_AGE_SECONDS,
         };
-        last_failure.with_timezone(&Utc) > Utc::now() - Duration::seconds(grace)
+        last_failure > OffsetDateTime::now_utc() - Duration::seconds(grace)
     }
 
     #[tracing::instrument(skip(state), fields(kind = ?job.kind, import_id = %job.import_id))]
@@ -125,7 +125,7 @@ impl RetryImportProcessor {
             return Ok(());
         }
 
-        let now = Utc::now().to_rfc3339();
+        let now = common::datetime::now_rfc3339();
         let mut marker = ImportFailure {
             id: job.import_id.clone(),
             kind: job.kind,
@@ -150,7 +150,7 @@ impl RetryImportProcessor {
         if let Err(error) = state.queue.enqueue(job.kind, &job.import_id).await {
             marker.status = ImportFailureStatus::Failed;
             marker.error = error.clone();
-            marker.last_failed_at = Utc::now().to_rfc3339();
+            marker.last_failed_at = common::datetime::now_rfc3339();
             if let Err(marker_error) = import_failure::write(&state.app.storage, &marker).await {
                 warn!(error = %marker_error, "Failed to persist retry dispatch failure");
             }

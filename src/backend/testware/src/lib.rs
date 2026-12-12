@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 use tracing_subscriber::EnvFilter;
@@ -297,7 +297,7 @@ pub async fn create_test_token(
         product_id: product,
         user_id: user,
         entitlements,
-        expires_at: Some(Utc::now() + chrono::Duration::days(30)), // Default expiry of 30 days
+        expires_at: Some(OffsetDateTime::now_utc() + time::Duration::days(30)), // Default expiry of 30 days
         is_active: true,
     };
 

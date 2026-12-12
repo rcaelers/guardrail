@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use testware::setup::TestSetup;
 use uuid::Uuid;
 
@@ -274,14 +274,19 @@ async fn test_has_entitlement() {
 
     let (_, mut expired_token) =
         create_test_token(&db, "Expired Token", None, None, &["symbol-upload"]).await;
-    expired_token.expires_at = Some(Utc::now() - Duration::hours(1));
+    expired_token.expires_at = Some(OffsetDateTime::now_utc() - Duration::hours(1));
 
     ApiTokenRepo::update(&db, expired_token.clone())
         .await
         .expect("Failed to update token expiry");
 
-    assert!(expired_token.has_entitlement("symbol-upload"));
-    assert!(!expired_token.is_valid());
+    let updated = ApiTokenRepo::get_by_id(&db, &expired_token.id)
+        .await
+        .expect("Failed to read token expiry")
+        .expect("Expired token not found");
+    assert_eq!(updated.expires_at, expired_token.expires_at);
+    assert!(updated.has_entitlement("symbol-upload"));
+    assert!(!updated.is_valid());
 
     let (_, mut inactive_token) =
         create_test_token(&db, "Inactive Token", None, None, &["symbol-upload"]).await;

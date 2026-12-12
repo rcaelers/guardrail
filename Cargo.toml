@@ -107,7 +107,6 @@ async-trait = "0.1.92"
 base64 = "0.23.1"
 sha2 = "0.11.3"
 bytes = "1.12.2"
-chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 config = "0.15.27"
 data-encoding = "2.11.1"
@@ -133,7 +132,7 @@ rhai = { version = "1.27.0", features = ["serde"] }
 strum = "0.28.0"
 strum_macros = "0.28.0"
 thiserror = "2.0.21"
-time = "0.3.55"
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
 url = { version = "2.5.8", features = ["serde"] }
 uuid = { version = "1.29.3", features = [
   "js",

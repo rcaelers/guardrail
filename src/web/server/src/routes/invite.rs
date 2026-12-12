@@ -5,7 +5,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, put},
 };
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use data::api_token::{ApiToken, ENTITLEMENT_INVITATION_CREATE};
 use data::invitation::{
     Invitation, InvitationGrant, InvitationStatus, NewInvitation, UpdateInvitation,
@@ -92,7 +92,8 @@ struct CreateInvitationRequest {
     to: Option<String>,
     is_admin: bool,
     grants: Vec<InvitationGrant>,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "common::datetime::deserialize_expiry")]
+    expires_at: Option<OffsetDateTime>,
     max_uses: Option<u32>,
 }
 
@@ -100,7 +101,8 @@ struct CreateInvitationRequest {
 struct UpdateInvitationRequest {
     is_admin: bool,
     grants: Vec<InvitationGrant>,
-    expires_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "common::datetime::deserialize_expiry")]
+    expires_at: Option<OffsetDateTime>,
     max_uses: Option<u32>,
 }
 

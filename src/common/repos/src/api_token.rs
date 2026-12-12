@@ -97,7 +97,7 @@ impl ApiTokenRepo {
             .bind(("product_id", new_token.product_id.as_ref().map(record_key)))
             .bind(("user_id", new_token.user_id.as_ref().map(record_key)))
             .bind(("entitlements", new_token.entitlements.clone()))
-            .bind(("expires_at", new_token.expires_at))
+            .bind(("expires_at", crate::db_datetime(new_token.expires_at)?))
             .bind(("is_active", new_token.is_active))
             .await
             .map_err(handle_surreal_error)?
@@ -118,7 +118,7 @@ impl ApiTokenRepo {
         .bind(("id", token.id.clone()))
         .bind(("description", token.description.clone()))
         .bind(("entitlements", token.entitlements.clone()))
-        .bind(("expires_at", token.expires_at))
+        .bind(("expires_at", crate::db_datetime(token.expires_at)?))
         .bind(("is_active", token.is_active))
         .await
         .map_err(handle_surreal_error)?;

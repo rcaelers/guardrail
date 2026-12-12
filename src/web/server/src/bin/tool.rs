@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
 use common::{QueryParams, token::generate_api_token};
 use data::user::NewUser;
@@ -15,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use surrealdb::{Surreal, engine::any::Any, opt::auth::Root};
+use time::OffsetDateTime;
 use web::settings::Settings;
 
 type AnyErr = Box<dyn std::error::Error + Send + Sync>;
@@ -198,8 +198,8 @@ struct InviteCreateArgs {
     #[arg(long = "grant", value_name = "PRODUCT_ID:ROLE")]
     grants: Vec<String>,
 
-    #[arg(long)]
-    expires_at: Option<DateTime<Utc>>,
+    #[arg(long, value_parser = common::datetime::parse_expiry)]
+    expires_at: Option<OffsetDateTime>,
 
     #[arg(long)]
     max_uses: Option<u32>,
@@ -250,8 +250,8 @@ struct TokenCreateArgs {
     #[arg(long)]
     user_id: Option<String>,
 
-    #[arg(long)]
-    expires_at: Option<DateTime<Utc>>,
+    #[arg(long, value_parser = common::datetime::parse_expiry)]
+    expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Args, Debug)]
@@ -563,7 +563,7 @@ async fn create_token(
     entitlements: Vec<String>,
     product_id: Option<String>,
     user_id: Option<String>,
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<OffsetDateTime>,
 ) -> Result<CreatedToken, AnyErr> {
     if entitlements.is_empty() {
         return Err("at least one entitlement is required".into());

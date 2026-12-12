@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum InvitationStatus {
@@ -25,21 +25,25 @@ pub struct Invitation {
     pub email_to: Option<String>,
     pub accepted_username: Option<String>,
     pub accepted_email: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<u32>,
     pub use_count: u32,
     pub is_admin: bool,
     pub grants: Vec<InvitationGrant>,
     pub status: InvitationStatus,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewInvitation {
     pub created_by: String,
     pub email_to: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<u32>,
     pub is_admin: bool,
     pub grants: Vec<InvitationGrant>,
@@ -47,7 +51,8 @@ pub struct NewInvitation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInvitation {
-    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
     pub max_uses: Option<u32>,
     pub is_admin: bool,
     pub grants: Vec<InvitationGrant>,
