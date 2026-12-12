@@ -144,9 +144,7 @@ pub async fn list_groups(
     if q.status.is_some() {
         sql.push_str(" AND status = $status");
     }
-    sql.push_str(&format!(
-        " ORDER BY last_seen DESC LIMIT {limit} START {offset}"
-    ));
+    sql.push_str(&format!(" ORDER BY last_seen DESC, id ASC LIMIT {limit} START {offset}"));
 
     let mut binds = vec![("pid", Value::String(product_id))];
     if let Some(status) = q.status.clone() {

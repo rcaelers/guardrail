@@ -79,11 +79,11 @@ case "$STATUS_LINE" in
         # Schema changes applied before the failure are preserved; the start
         # steps are all idempotent (apply_schema) or guarded (backfill WHERE IS NONE).
         echo "Rollout $ROLLOUT_ID previously failed; resetting state for retry..."
-        REST_HOST="$(echo "$DATABASE_HOST" | sed 's|^ws://|http://|; s|^wss://|https://|')"
+        REST_HOST="$(printf '%s\n' "$SURREALDB_HOST" | sed 's|^ws://|http://|; s|^wss://|https://|')"
         HTTP_STATUS="$(curl -s -o /dev/null -w "%{http_code}" -X DELETE \
-            -u "$DATABASE_USER:$DATABASE_PASSWORD" \
-            -H "surreal-ns: $DATABASE_NAMESPACE" \
-            -H "surreal-db: $DATABASE_NAME" \
+            -u "$SURREALDB_USER:$SURREALDB_PASSWORD" \
+            -H "surreal-ns: $SURREALDB_NAMESPACE" \
+            -H "surreal-db: $SURREALDB_NAME" \
             "${REST_HOST}/key/__rollout/${ROLLOUT_ID}")"
         if [ "$HTTP_STATUS" != "200" ] && [ "$HTTP_STATUS" != "204" ]; then
             echo "Failed to delete rollout state record (HTTP $HTTP_STATUS); cannot recover."
