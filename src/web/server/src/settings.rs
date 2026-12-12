@@ -106,8 +106,8 @@ impl Settings {
 impl Settings {
     pub fn test_default() -> Self {
         let mut s = Self::default();
-        s.database.jwk.public_key = testware::setup::TEST_PUBLIC_KEY.to_string();
-        s.database.jwk.private_key = testware::setup::TEST_PRIVATE_KEY.to_string();
+        s.database.jwk.public_key = testware::setup::TEST_KEYS.public_key.clone();
+        s.database.jwk.private_key = testware::setup::TEST_KEYS.private_key.clone();
         s.database.namespace = "test".to_string();
         s.database.database = "test".to_string();
         s

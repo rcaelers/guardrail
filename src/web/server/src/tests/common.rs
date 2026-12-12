@@ -13,7 +13,7 @@ use tower_sessions::cookie::SameSite;
 use tower_sessions::{Expiry, MemoryStore, Session, SessionManagerLayer};
 
 use object_store::memory::InMemory;
-use testware::setup::TestSetup;
+use testware::setup::{TestKeyPair, TestSetup};
 pub(super) use testware::{
     create_test_attachment, create_test_product, create_test_token, create_test_user,
 };
@@ -235,11 +235,7 @@ impl TestApp {
     /// Simulates the production failure mode: "There was a problem with authentication".
     pub(super) async fn new_with_mismatched_jwt_key() -> Self {
         Self::with_options(None, |settings| {
-            // Throwaway key generated for this test — never used anywhere else.
-            settings.database.jwk.private_key = "-----BEGIN PRIVATE KEY-----\
-                MC4CAQAwBQYDK2VwBCIEID5zKZ0YKMIEwKSsTpAKwrhLSd9U9+8NdB4JFgx89hSQ\
-                -----END PRIVATE KEY-----"
-                .to_string();
+            settings.database.jwk.private_key = TestKeyPair::generate().private_key;
         })
         .await
     }

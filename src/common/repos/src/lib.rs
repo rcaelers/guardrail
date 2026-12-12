@@ -106,19 +106,24 @@ impl Repo {
             suffix.push_str(&conditions.join(" OR "));
         }
 
-        if !params.sorting.is_empty() {
+        let mut orders = params
+            .sorting
+            .iter()
+            .map(|(col, order)| {
+                if !allowed_columns.contains(&col.as_str()) {
+                    error!("Invalid column specified for sorting: {col}");
+                    return Err(RepoError::InvalidColumn(col.clone()));
+                }
+                Ok(format!("{col} {}", order.to_sql()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // SurrealDB 4 does not guarantee a scan order or the order of tied rows.
+        if params.range.is_some() && !params.sorting.iter().any(|(col, _)| col == "id") {
+            orders.push("id ASC".to_string());
+        }
+        if !orders.is_empty() {
             suffix.push_str(" ORDER BY ");
-            let orders: Vec<String> = params
-                .sorting
-                .iter()
-                .map(|(col, order)| {
-                    if !allowed_columns.contains(&col.as_str()) {
-                        error!("Invalid column specified for sorting: {col}");
-                        return Err(RepoError::InvalidColumn(col.clone()));
-                    }
-                    Ok(format!("{col} {}", order.to_sql()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
             suffix.push_str(&orders.join(", "));
         }
 

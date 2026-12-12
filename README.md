@@ -10,17 +10,18 @@ Guardrail now includes a SurrealKit project scaffold under `database/`.
 
 - Desired-state schema lives in `database/schema/guardrail.surql`
 - SurrealKit metadata lives in `database/setup.surql`
-- Seed data lives in `database/seed.surql`
+- Seed data lives in `database/seed/`
 - Schema smoke tests live in `database/tests/`
 
-For local development with the Docker SurrealDB service, set these environment variables:
+Use SurrealKit `1.0.0-rc.3` with SurrealDB 4.1. For the local Compose
+database, load `deploy/.env` first so the root password is available.
 
 ```sh
-DATABASE_HOST=ws://localhost:8000
-DATABASE_NAMESPACE=guardrail
-DATABASE_NAME=guardrail
-DATABASE_USER=root
-DATABASE_PASSWORD=root
+export SURREALDB_HOST=ws://localhost:8000
+export SURREALDB_NAMESPACE=guardrail
+export SURREALDB_NAME=guardrail
+export SURREALDB_USER=root
+export SURREALDB_PASSWORD="$SURREALDB_ROOT_PASSWORD"
 ```
 
 Common commands:
@@ -32,10 +33,9 @@ surrealkit rollout status
 ```
 
 Shared and Kubernetes-managed databases should use SurrealKit rollouts instead of direct sync.
-Guardrail now commits rollout manifests under `database/rollouts/`, and ArgoCD runs them as:
-
-- `PreSync`: `surrealkit rollout start <latest-manifest>`
-- `PostSync`: `surrealkit rollout complete <latest-manifest>`
+Guardrail commits rollout manifests under `database/rollouts/`. The schema
+Jobs managed by Flux run `surrealkit rollout start` and `surrealkit rollout
+complete` for the latest manifest before the Guardrail services are reconciled.
 
 To create a new rollout manifest after schema changes:
 
@@ -43,7 +43,8 @@ To create a new rollout manifest after schema changes:
 surrealkit rollout plan --name describe_the_change
 ```
 
-The rollout plan updates `database/rollouts/` and `database/snapshots/`. Commit both.
+Commit the new manifest, any SQL directory it creates under
+`database/rollouts/`, and the corresponding changes in `database/snapshots/`.
 
 ## Rust Builds
 
@@ -110,6 +111,38 @@ The stack builds debug binaries by default:
 ```sh
 docker compose --parallel 1 -f deploy/docker-compose.yml up -d --build
 ```
+
+### Rehearse the SurrealDB upgrade
+
+Run the migration in its own Compose project before converting an existing
+development volume.
+
+```sh
+deploy/test-surrealdb-upgrade.sh
+```
+
+The rehearsal seeds SurrealDB 3.3.5, converts a stopped copy of its RocksDB
+volume to SurrealKV with 4.1.0, restarts 4.1.0 without the migration flag,
+applies the schema with SurrealKit 1.0, and verifies that the original
+RocksDB volume still opens on 3.3.5. It requires Docker Compose and `jq`.
+
+For an existing development volume, stop the stack and take a cold volume
+backup first. Convert the database before starting services that depend on
+it. The conversion retains the existing datastore directory in the volume.
+
+```sh
+SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X=true \
+  docker compose -f deploy/docker-compose.yml up -d --wait surrealdb
+docker compose -f deploy/docker-compose.yml up -d --wait --force-recreate surrealdb
+docker compose --parallel 1 -f deploy/docker-compose.yml up -d --build
+```
+
+If you previously ran SurrealKit's seed command with the single-file seed,
+update its recorded path from `database/seed.surql` to `seed/000_init.surql`
+before explicitly running `surrealkit seed` again. The Compose schema
+service runs setup and sync.
+
+### Maxperf builds
 
 To build the Rust services in the compose containers with the local maxperf
 profile, pass the optional env file:
@@ -182,11 +215,9 @@ the UI talks to the server.
 One-time setup (schema + seed):
 
 ```sh
-# apply schema — first setup.surql, then the app schema
-surrealkit --host ws://localhost:8000 --user root --pass root \
-           --ns guardrail --db guardrail apply database/setup.surql
-surrealkit --host ws://localhost:8000 --user root --pass root \
-           --ns guardrail --db guardrail apply database/schema/guardrail.surql
+# with the SURREALDB_* environment above set
+surrealkit setup
+surrealkit sync --fail-fast
 
 # import the mock data set (idempotent; clears the data tables first)
 cargo run -p web --bin import_mock
@@ -213,13 +244,7 @@ Key files:
 - `src/web/server/src/bin/db_server.rs` — standalone wrapper
 - `src/web/server/mock/seed.json` — source of truth for mock data
 
-Test Workrave API tokens:
-
-- Minidump upload: `7aIbCC27SR-HthcWDoIrLLDYziZ1UGQrX5Je2KgXq2ur5BOPVe3Idm4MdnYOAbHfchtm-O9qO7BSqtmyV9oLpQ==`
-- Symbols upload: `iLKwi56cQuGBp30Z90L2BJgl8avchNqIgm9ZJajwVb_90Kr0cxIMjEfLa1pzqTMrkNofWZN0A8Uv3pSyFwYSHA==`
-
-These test tokens are documented here for manual dev/testing only. The mock
-seed stores only `tokenId` and `tokenHash`, not the raw token values.
+Use locally generated credentials for the [manual upload examples](#manual-uploads).
 
 The full `web` binary (`cargo run -p web`) also mounts `/api/v1` against
 the configured SurrealDB, but it expects the rest of the production
@@ -470,10 +495,14 @@ docker compose -f deploy/docker-compose.yml exec guardrail-web \
 
 ## Manual Uploads
 
+Set `GUARDRAIL_PRODUCT_TOKEN` to the local product token. For the symbols
+upload, set `GUARDRAIL_SYMBOLS_TOKEN` to a local API token with the
+`symbol-upload` entitlement for that product.
+
 Upload a test minidump to the local ingestion service:
 
 ```sh
-curl -vv -X POST "localhost:8083/api/minidump/ljedvhandhqns8ey218x0m65/upload" \
+curl -vv -X POST "localhost:8083/api/minidump/${GUARDRAIL_PRODUCT_TOKEN}/upload" \
   --insecure \
   -F"upload_file_minidump=@dev/6fda4029-be94-43ea-90b6-32fe2a78074a.dmp;type=application/octet-stream" \
   -F"product=workrave;type=text/plain" \
@@ -486,9 +515,9 @@ curl -vv -X POST "localhost:8083/api/minidump/ljedvhandhqns8ey218x0m65/upload" \
 Upload test symbols to the local API service:
 
 ```sh
-curl -X POST "localhost:8080/api/symbols/ljedvhandhqns8ey218x0m65/upload" \
+curl -X POST "localhost:8080/api/symbols/${GUARDRAIL_PRODUCT_TOKEN}/upload" \
   --insecure \
-  -H "Authorization: Bearer iLKwi56cQuGBp30Z90L2BJgl8avchNqIgm9ZJajwVb_90Kr0cxIMjEfLa1pzqTMrkNofWZN0A8Uv3pSyFwYSHA==" \
+  -H "Authorization: Bearer ${GUARDRAIL_SYMBOLS_TOKEN}" \
   -Fupload_file_symbols=@dev/crash.sym \
   -Fproduct=Workrave \
   -Fversion=1.11.0.rc.4 \

@@ -2063,7 +2063,7 @@ async fn list_group_crashes(
     let user_text_clause = filter_clause.as_str();
 
     let offset = q.offset.unwrap_or(0);
-    let mut sql = format!("{GROUP_CRASHES_SELECT}{user_text_clause} ORDER BY created_at DESC");
+    let mut sql = format!("{GROUP_CRASHES_SELECT}{user_text_clause} ORDER BY created_at DESC, id ASC");
     if let Some(limit) = q.limit {
         sql.push_str(&format!(" LIMIT {limit}"));
     }

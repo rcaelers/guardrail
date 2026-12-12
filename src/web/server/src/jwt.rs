@@ -1,6 +1,7 @@
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
+use surrealdb::types::{RecordId, ToSql};
 
 use crate::settings::Settings;
 
@@ -25,11 +26,12 @@ pub struct JwtClaims {
 
 fn user_record_id(username: &str, user_id: Option<&str>) -> String {
     let id = user_id.unwrap_or(username);
-    if id.contains(':') {
-        id.to_string()
+    let record = if let Some(key) = id.strip_prefix("users:") {
+        RecordId::parse_simple(id).unwrap_or_else(|_| RecordId::new("users", key))
     } else {
-        format!("users:{id}")
-    }
+        RecordId::new("users", id)
+    };
+    record.to_sql()
 }
 
 pub fn make_jwt(
@@ -72,6 +74,15 @@ mod tests {
         assert_eq!(user_record_id("ignored", Some("users:already")), "users:already");
         assert_eq!(user_record_id("alice", None), "users:alice");
         assert_eq!(user_record_id("alice", Some("plain")), "users:plain");
+    }
+
+    #[test]
+    fn user_record_id_quotes_uuid_string_keys() {
+        let key = "14aca2ba-e88b-4e47-bc38-e5fd84c34019";
+        let full_id = format!("users:`{key}`");
+        assert_eq!(user_record_id("alice", Some(key)), full_id);
+        assert_eq!(user_record_id("alice", Some(&format!("users:{key}"))), full_id);
+        assert_eq!(user_record_id("alice", Some(&full_id)), full_id);
     }
 
     #[test]
