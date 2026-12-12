@@ -81,6 +81,10 @@ impl TestHarness {
         processor_s.valkey.uri = new_valkey_uri.clone();
         curator_s.valkey.uri = new_valkey_uri.clone();
 
+        let database = format!("e2e_{}", uuid::Uuid::new_v4().simple());
+        api_s.database.database = database.clone();
+        curator_s.database.database = database;
+
         // Verify Docker services are reachable
         if apalis_redis::connect(new_valkey_uri.clone()).await.is_err() {
             eprintln!("SKIP: Valkey not available");
@@ -179,6 +183,7 @@ impl TestHarness {
         let schema = include_str!("../../../../database/schema/guardrail.surql");
         db.query(schema)
             .await
+            .and_then(|response| response.check())
             .expect("Failed to apply SurrealDB schema");
 
         db
@@ -319,7 +324,7 @@ async fn upload_test_symbols(harness: &TestHarness) {
 
     let request = Request::builder()
         .method("POST")
-        .uri("/api/symbols/upload")
+        .uri(format!("/api/symbols/{}/upload", harness.product_token))
         .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
         .header("Authorization", format!("Bearer {}", harness.api_token))
         .body(Body::from(body))

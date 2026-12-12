@@ -110,11 +110,6 @@ impl GuardrailProcessorApp {
             (queue::MINIDUMP_JOBS, "minidump-processor"),
             (queue::SYMBOL_JOBS, "symbol-processor"),
         ];
-        common::workers::upgrade_legacy_queue_keys(
-            &mut self.redis_manager.clone(),
-            &[queue::MINIDUMP_JOBS, queue::SYMBOL_JOBS],
-        )
-        .await;
         common::workers::clear_stale_registrations(
             &mut self.redis_manager.clone(),
             &worker_queue_names,

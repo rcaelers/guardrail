@@ -210,11 +210,6 @@ impl GuardrailCuratorApp {
             (queue::IMPORT_SYMBOL_JOBS, "import-symbol"),
             (queue::RETRY_IMPORT_JOBS, "retry-import"),
         ];
-        common::workers::upgrade_legacy_queue_keys(
-            &mut self.redis_manager.clone(),
-            &[queue::IMPORT_CRASH_JOBS, queue::IMPORT_SYMBOL_JOBS, queue::RETRY_IMPORT_JOBS],
-        )
-        .await;
         common::workers::clear_stale_registrations(
             &mut self.redis_manager.clone(),
             &worker_queue_names,
