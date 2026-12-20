@@ -98,6 +98,10 @@ impl GuardrailApiApp {
             .layer(RequestDecompressionLayer::new())
             .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
             .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+            .layer(axum::middleware::from_fn_with_state(
+                self.state.settings.valkey.uri.clone(),
+                common::backup::http_write_gate,
+            ))
             .layer(TimeoutLayer::with_status_code(
                 StatusCode::REQUEST_TIMEOUT,
                 Duration::from_secs(60),
@@ -125,6 +129,7 @@ impl GuardrailApiApp {
     }
 
     pub async fn serve(&self) {
+        common::backup::advertise(&self.state.settings.valkey.uri);
         let router = self.router().await;
         let settings = &self.state.settings;
 

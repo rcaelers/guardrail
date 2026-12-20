@@ -205,6 +205,7 @@ impl GuardrailWebApp {
     pub async fn serve(&self) {
         let state = &self.state;
         let settings = &state.settings;
+        common::backup::advertise(&settings.valkey.uri);
 
         // Mark the session cookie `Secure` based on the public URL scheme, not on
         // whether the app itself terminates TLS. With TLS terminating at an
@@ -262,6 +263,10 @@ impl GuardrailWebApp {
             )
             .layer(from_fn(log_request))
             .layer(session_layer)
+            .layer(axum::middleware::from_fn_with_state(
+                settings.valkey.uri.clone(),
+                common::backup::http_write_gate,
+            ))
             .with_state(state.clone());
 
         info!("Starting web server on port {}", settings.ingress.port);

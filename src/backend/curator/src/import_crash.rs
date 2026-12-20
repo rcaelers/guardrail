@@ -370,6 +370,9 @@ impl ImportCrashProcessor {
         state: Data<AppState>,
         redis: Data<redis::aio::ConnectionManager>,
     ) -> Result<(), JobError> {
+        let _writer = common::backup::wait_for_writer(&state.settings.valkey.uri)
+            .await
+            .map_err(|error| JobError::Failure(error.to_string()))?;
         info!("Incoming import crash job");
         let processor = ImportCrashProcessor::new(state.clone());
         match processor.handle_job(job.crash_id.clone()).await {

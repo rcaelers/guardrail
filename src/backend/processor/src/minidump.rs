@@ -196,6 +196,9 @@ impl MinidumpProcessor {
         state: Data<AppState>,
         redis_storage: Data<RedisStorage<ImportCrashJob>>,
     ) -> Result<(), JobError> {
+        let _writer = common::backup::wait_for_writer(&state.settings.valkey.uri)
+            .await
+            .map_err(|error| JobError::Failure(error.to_string()))?;
         info!("Incoming minidump");
         let crash_id = job.crash["crash_id"]
             .as_str()

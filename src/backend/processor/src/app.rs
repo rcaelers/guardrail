@@ -82,6 +82,7 @@ impl GuardrailProcessorApp {
     }
 
     pub async fn run_workers(&self, shutdown: impl Future<Output = std::io::Result<()>> + Send) {
+        common::backup::advertise(&self.state.settings.valkey.uri);
         let state = self.state.clone();
         let conn = self.conn.clone();
 

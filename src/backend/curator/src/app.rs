@@ -36,6 +36,7 @@ async fn handle_maintenance_tick(
     _tick: apalis_cron::Tick,
     state: Data<MaintenanceState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _writer = common::backup::wait_for_writer(&state.app_state.settings.valkey.uri).await?;
     maintenance::MaintenanceJob::run_all_maintenance_tasks(
         &state.app_state,
         &state.redis,
@@ -173,6 +174,7 @@ impl GuardrailCuratorApp {
     }
 
     pub async fn run_workers(&self, shutdown: impl Future<Output = std::io::Result<()>> + Send) {
+        common::backup::advertise(&self.state.settings.valkey.uri);
         let state = self.state.clone();
         let conn = self.conn.clone();
 

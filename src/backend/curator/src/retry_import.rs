@@ -99,6 +99,9 @@ impl RetryImportProcessor {
         job: RetryImportJob,
         state: Data<RetryImportState>,
     ) -> Result<(), JobError> {
+        let _writer = common::backup::wait_for_writer(&state.app.settings.valkey.uri)
+            .await
+            .map_err(|error| JobError::Failure(error.to_string()))?;
         if !Self::safe_id(&job.import_id) {
             return Err(JobError::Failure("invalid import id".to_string()));
         }

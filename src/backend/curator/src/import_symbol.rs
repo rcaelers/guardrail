@@ -148,6 +148,9 @@ impl ImportSymbolProcessor {
 
     #[instrument(skip(job, state), fields(symbol_upload_id = %job.symbol_upload_id))]
     pub async fn process(job: ImportSymbolJob, state: Data<AppState>) -> Result<(), JobError> {
+        let _writer = common::backup::wait_for_writer(&state.settings.valkey.uri)
+            .await
+            .map_err(|error| JobError::Failure(error.to_string()))?;
         info!("Incoming import symbol job");
         let processor = ImportSymbolProcessor::new(state.clone());
         match processor.handle_job(job.symbol_upload_id.clone()).await {

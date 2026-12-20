@@ -106,6 +106,9 @@ impl SymbolProcessor {
         state: Data<AppState>,
         redis_storage: Data<RedisStorage<ImportSymbolJob>>,
     ) -> Result<(), JobError> {
+        let _writer = common::backup::wait_for_writer(&state.settings.valkey.uri)
+            .await
+            .map_err(|error| JobError::Failure(error.to_string()))?;
         info!("Incoming symbol job");
         let symbol_upload_id = job.symbol_info["symbol_upload_id"]
             .as_str()
