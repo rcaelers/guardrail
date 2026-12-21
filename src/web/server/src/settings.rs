@@ -45,6 +45,8 @@ impl fmt::Debug for EmailSettings {
 pub struct PocketIdSettings {
     pub api_url: String,
     pub api_key: String,
+    #[serde(default)]
+    pub api_version: PocketIdApiVersion,
     pub public_url: Option<String>,
     pub setup_path: Option<String>,
     pub post_setup_redirect: Option<String>,
@@ -53,10 +55,28 @@ pub struct PocketIdSettings {
     pub auto_login_url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PocketIdApiVersion {
+    #[default]
+    V2,
+    V3,
+}
+
+impl PocketIdApiVersion {
+    pub fn users_path(self) -> &'static str {
+        match self {
+            Self::V2 => "/api/users",
+            Self::V3 => "/api/admin/users",
+        }
+    }
+}
+
 impl fmt::Debug for PocketIdSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PocketIdSettings")
             .field("api_url", &self.api_url)
+            .field("api_version", &self.api_version)
             .field("api_key", &"[REDACTED]")
             .field("public_url", &self.public_url)
             .field("setup_path", &self.setup_path)

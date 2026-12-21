@@ -93,9 +93,16 @@
       if (!token) { fail('No token provided.'); return; }
 
       // Step 1: exchange one-time token → sets access_token + session cookie
-      fetch('/api/one-time-access-token/' + encodeURIComponent(token), {
-        method: 'POST', credentials: 'include'
-      })
+      var pocketIdV3 = __POCKET_ID_V3__;
+      var exchangePath = '/api/one-time-access-token';
+      var exchangeOptions = { method: 'POST', credentials: 'include' };
+      if (pocketIdV3) {
+        exchangeOptions.headers = { 'Content-Type': 'application/json' };
+        exchangeOptions.body = JSON.stringify({ token: token });
+      } else {
+        exchangePath += '/' + encodeURIComponent(token);
+      }
+      fetch(exchangePath, exchangeOptions)
       .then(function (r) {
         if (!r.ok) return r.text().then(function (t) { throw new Error(t || 'Sign-in failed (' + r.status + ')'); });
         // Step 2: begin passkey registration

@@ -5,11 +5,13 @@ use url::Url;
 use crate::provisioner::{
     CreateUserRequest, IdentityProvisioner, ProvisionedUser, ProvisionerError,
 };
+use crate::settings::PocketIdApiVersion;
 
 pub struct PocketIdProvisioner {
     pub api_url: Url,
     pub public_url: Url,
     pub api_key: String,
+    pub api_version: PocketIdApiVersion,
     /// Path prefix for the passkey setup page; token is appended with a `/` separator.
     /// e.g. "/lc/" → "{public_url}/lc/{token}"
     pub setup_path: String,
@@ -121,7 +123,7 @@ impl IdentityProvisioner for PocketIdProvisioner {
 }
 
 impl PocketIdProvisioner {
-    /// Calls `GET /api/users?search=<term>` and returns the first result where
+    /// Searches Pocket ID users and returns the first result where
     /// `predicate` returns true, or `None` if no match is found.
     async fn search_exact(
         &self,
@@ -130,7 +132,7 @@ impl PocketIdProvisioner {
     ) -> Result<Option<String>, ProvisionerError> {
         let url = self
             .api_url
-            .join("/api/users")
+            .join(self.api_version.users_path())
             .map_err(|e| ProvisionerError::ApiError(e.to_string()))?;
 
         let response = self
@@ -183,7 +185,7 @@ impl PocketIdProvisioner {
     ) -> Result<String, ProvisionerError> {
         let url = self
             .api_url
-            .join("/api/users")
+            .join(self.api_version.users_path())
             .map_err(|e| ProvisionerError::ApiError(e.to_string()))?;
 
         let body = CreateUserBody {
@@ -230,7 +232,7 @@ impl PocketIdProvisioner {
     ) -> Result<String, ProvisionerError> {
         let url = self
             .api_url
-            .join(&format!("/api/users/{user_id}/one-time-access-token"))
+            .join(&format!("{}/{user_id}/one-time-access-token", self.api_version.users_path()))
             .map_err(|e| ProvisionerError::ApiError(e.to_string()))?;
 
         tracing::info!(user_id, ttl, endpoint = %url, "requesting one-time access token from PocketID");

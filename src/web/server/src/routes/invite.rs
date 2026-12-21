@@ -80,8 +80,14 @@ pub fn router() -> Router<AppState> {
         .route("/invite/{code}", get(show_invite_form).post(redeem_invite))
 }
 
-async fn auto_login_page() -> impl IntoResponse {
-    Html(AUTO_LOGIN_HTML)
+async fn auto_login_page(State(state): State<AppState>) -> impl IntoResponse {
+    let v3 = state
+        .settings
+        .provisioner
+        .pocket_id
+        .as_ref()
+        .is_some_and(|settings| settings.api_version == crate::settings::PocketIdApiVersion::V3);
+    Html(AUTO_LOGIN_HTML.replace("__POCKET_ID_V3__", if v3 { "true" } else { "false" }))
 }
 
 // --- Invitation API ---
