@@ -157,6 +157,7 @@ impl GuardrailWebApp {
                     api_url,
                     public_url,
                     api_key: cfg.api_key.clone(),
+                    api_version: cfg.api_version,
                     setup_path,
                     post_setup_redirect,
                     auto_login_url,

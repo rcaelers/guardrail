@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use surrealdb::{Surreal, engine::any::Any, opt::auth::Root};
 use time::OffsetDateTime;
-use web::settings::Settings;
+use web::settings::{PocketIdApiVersion, Settings};
 
 type AnyErr = Box<dyn std::error::Error + Send + Sync>;
 
@@ -57,6 +57,7 @@ struct PocketIdClient {
     public_url: url::Url,
     setup_path: String,
     api_key: String,
+    api_version: PocketIdApiVersion,
     client: reqwest::Client,
 }
 
@@ -66,18 +67,20 @@ impl PocketIdClient {
         public_url: &str,
         setup_path: &str,
         api_key: &str,
+        api_version: PocketIdApiVersion,
     ) -> Result<Self, AnyErr> {
         Ok(Self {
             api_url: api_url.parse()?,
             public_url: public_url.parse()?,
             setup_path: setup_path.to_string(),
             api_key: api_key.to_string(),
+            api_version,
             client: reqwest::Client::new(),
         })
     }
 
     async fn list_users(&self) -> Result<Vec<PocketIdUser>, AnyErr> {
-        let url = self.api_url.join("/api/users")?;
+        let url = self.api_url.join(self.api_version.users_path())?;
         let response = self
             .client
             .get(url)
@@ -92,7 +95,9 @@ impl PocketIdClient {
     }
 
     async fn set_admin(&self, user: &PocketIdUser, is_admin: bool) -> Result<(), AnyErr> {
-        let url = self.api_url.join(&format!("/api/users/{}", user.id))?;
+        let url = self
+            .api_url
+            .join(&format!("{}/{}", self.api_version.users_path(), user.id))?;
         let body = UpdateUserBody {
             username: &user.username,
             email: user.email.as_deref(),
@@ -100,11 +105,15 @@ impl PocketIdClient {
             last_name: user.last_name.as_deref(),
             is_admin,
         };
-        let response = self
-            .client
-            .put(url)
+        let request = match self.api_version {
+            PocketIdApiVersion::V2 => self.client.put(url).json(&body),
+            PocketIdApiVersion::V3 => self
+                .client
+                .patch(url)
+                .json(&serde_json::json!({ "isAdmin": is_admin })),
+        };
+        let response = request
             .header("X-API-KEY", &self.api_key)
-            .json(&body)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -128,7 +137,7 @@ impl PocketIdClient {
     async fn create_one_time_token(&self, user_id: &str, ttl: &str) -> Result<String, AnyErr> {
         let url = self
             .api_url
-            .join(&format!("/api/users/{user_id}/one-time-access-token"))?;
+            .join(&format!("{}/{user_id}/one-time-access-token", self.api_version.users_path()))?;
         let response = self
             .client
             .post(url)
@@ -612,8 +621,13 @@ async fn run_user(
         .as_deref()
         .unwrap_or(&pocket_id.api_url);
     let setup_path = pocket_id.setup_path.as_deref().unwrap_or("/lc/");
-    let client =
-        PocketIdClient::new(&pocket_id.api_url, public_url, setup_path, &pocket_id.api_key)?;
+    let client = PocketIdClient::new(
+        &pocket_id.api_url,
+        public_url,
+        setup_path,
+        &pocket_id.api_key,
+        pocket_id.api_version,
+    )?;
 
     match &command.command {
         UserSubcommand::List => {
