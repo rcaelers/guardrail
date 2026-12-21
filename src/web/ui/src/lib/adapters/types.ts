@@ -294,7 +294,9 @@ export interface Crash extends Partial<CrashReport> {
 }
 
 // Lightweight crash summary used in the expanded group row.
-export interface CrashSummary {
+export interface CrashSummary extends Pick<Crash,
+  'signal' | 'title' | 'topFrame' | 'file' | 'line' | 'address' | 'platform' |
+  'exceptionType' | 'exceptionTypeShort'> {
   id: string;
   groupId: string;
   productId: string;
@@ -311,6 +313,7 @@ export interface CrashSummary {
   user: string;
   similarity: number;
   commit: string;
+  build?: string;
 }
 
 // A group is the workflow + aggregation entity. List/header summary fields
@@ -518,6 +521,8 @@ export interface ListQuery {
   hasUserText?: boolean;
   /** Omit crash previews, trends, and versions for a fast group-only response. */
   details?: boolean;
+  /** Include member previews when skipping full list enrichment. */
+  previews?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -635,7 +640,7 @@ export interface GuardrailAdapter {
     opts?: { limit?: number; offset?: number; hasUserText?: boolean; version?: string }
   ): Promise<GroupCrashesResult>;
   /** Returns a single crash plus its parent group, or null. */
-  getCrash(id: string): Promise<{ crash: Crash; group: CrashGroup } | null>;
+  getCrash(id: string, opts?: { compact?: boolean }): Promise<{ crash: Crash; group: CrashGroup } | null>;
   downloadAttachment(id: string): Promise<Response | null>;
   setStatus(id: string, status: Status, fixedInVersion?: string | null): Promise<void>;
   addNote(id: string, body: string, author: string): Promise<Note>;

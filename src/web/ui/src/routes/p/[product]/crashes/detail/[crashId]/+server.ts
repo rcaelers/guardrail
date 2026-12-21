@@ -1,9 +1,5 @@
-// One crash plus its parent group, for selecting a crash in the list view.
-//
-// Selecting a crash used to go through a full page navigation, which re-ran the
-// group list load — a scan over every crash row in the product — even though
-// the list is unchanged by the selection. The list view fetches this instead
-// and swaps the detail pane on its own.
+// The selected report and group metadata for the sidebar. The occurrence
+// previews and the expanded member list have their own requests.
 
 import type { RequestHandler } from './$types';
 import { error } from '@sveltejs/kit';
@@ -18,7 +14,7 @@ export const GET: RequestHandler = async ({ params, locals, request }) => {
   if (!product) throw error(404, `Product "${params.product}" not found`);
   if (!locals.user && !product.public) throw error(401);
 
-  const bundle = await adapter.getCrash(params.crashId);
+  const bundle = await adapter.getCrash(params.crashId, { compact: true });
   if (!bundle) throw error(404, `Crash ${params.crashId} not found`);
   if (bundle.crash.productId !== product.id)
     throw error(404, `Crash ${params.crashId} is not in ${product.name}`);

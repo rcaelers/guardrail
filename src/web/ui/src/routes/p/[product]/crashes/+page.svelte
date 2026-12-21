@@ -3,24 +3,40 @@
   import { browser } from '$app/env';
   import { page } from '$app/state';
   import type { PageData } from './$types';
-  import type { Crash, CrashGroup, CrashSummary, ListResult, Status } from '#lib/adapters/types.js';
+  import type { Crash, CrashGroup, CrashGroupSummary, CrashSummary, ListResult, Status } from '#lib/adapters/types.js';
 
   import Select from '#lib/components/Select.svelte';
   import GroupRow from '#lib/components/GroupRow.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import DetailPanel from '#lib/components/detail/DetailPanel.svelte';
+  import { fetchQuietly } from '#lib/csrf.js';
   import { pane } from '#lib/stores/pane.svelte.js';
 
   let { data }: { data: PageData } = $props();
 
-  let detailedList = $state<ListResult | null>(null);
+  let enrichment = $state.raw<{ source: ListResult; result: ListResult } | null>(null);
   let listDetailsFailed = $state(false);
-  const list = $derived(detailedList ?? data.list);
-  const listRevision = $derived(
-    data.list.groups
-      .map((group) => `${group.id}:${group.count}:${group.status}:${group.lastSeen}`)
-      .join('\u0000')
-  );
+  const list = $derived.by(() => {
+    if (enrichment?.source !== data.list) return data.list;
+    const groups = new Map(enrichment.result.groups.map((group) => [group.id, group]));
+    return {
+      ...data.list,
+      versions: enrichment.result.versions,
+      groups: data.list.groups.map((group) => {
+        const extra = groups.get(group.id);
+        if (!extra) return group;
+        // The background response can race ingestion. Keep the page's order,
+        // counts and previews tied to the snapshot used to select the detail.
+        const previewsMatch = extra.lastSeen === group.lastSeen && extra.count === group.count;
+        return {
+          ...group,
+          trend: extra.trend,
+          hasUserText: extra.hasUserText,
+          crashes: previewsMatch ? extra.crashes : group.crashes
+        };
+      })
+    };
+  });
 
   const readOnly = $derived(data.role === 'readonly' && !data.user?.isAdmin);
   const canDelete = $derived(!readOnly);
@@ -57,6 +73,7 @@
 
   async function loadAllCrashes(groupId: string) {
     if (loadingCrashes[groupId]) return;
+    const source = data.list;
     loadingCrashes[groupId] = true;
     try {
       const params = new URLSearchParams();
@@ -68,80 +85,59 @@
 
       if (!r.ok) return;
       const body = await r.json() as { crashes: CrashSummary[] };
-      loadedCrashes[groupId] = body.crashes;
+      if (source === data.list) loadedCrashes[groupId] = body.crashes;
     } finally {
-      loadingCrashes[groupId] = false;
+      if (source === data.list) loadingCrashes[groupId] = false;
     }
   }
 
-  // ---- Selection ----
-  // Selecting a crash only changes the detail pane, but going through `goto`
-  // re-ran the page load, and with it the group-list query — a scan across
-  // every crash row in the product. Fetch the crash on its own and move the URL
-  // with shallow routing, which leaves the already-correct list untouched.
-  // Initial and deep-linked selections use the same endpoint after first paint.
-  let picked = $state<{ crash: Crash; group: CrashGroup } | null>(null);
-  let loadingCrashId = $state<string | null>(null);
-  let crashRequest = 0;
-  let autoSelectionKey = $state('');
+  // The initial bundle is server-rendered. On selection, show the event
+  // summary immediately and use the cache or fetch its full report.
+  type CrashBundle = { crash: Crash; group: CrashGroup };
+  type Picked = {
+    source: ListResult;
+    bundle: CrashBundle;
+    status?: 'loading' | 'error';
+  };
 
-  const activeCrash = $derived(picked?.crash ?? data.selectedCrash);
-  const activeGroup = $derived(picked?.group ?? data.selectedGroup);
+  let picked = $state.raw<Picked | null>(null);
+  let detailRequest: AbortController | undefined;
+  const detailCache = new Map<string, CrashBundle>();
+  const currentPick = $derived(picked?.source === data.list ? picked : null);
+  const activeCrash = $derived(currentPick?.bundle.crash ?? data.selected?.crash);
+  const activeGroup = $derived(currentPick?.bundle.group ?? data.selected?.group);
+  const selectionFailed = $derived(!currentPick && data.selectionFailed);
 
-  // A pick belongs to the list it was made from. Changing a filter reloads the
-  // group rows and the client resolves a fresh default, but the picked crash
-  // may not even be in the new list. Selecting a crash moves the URL shallowly
-  // and leaves the filters alone, so this does not fire on selection.
-  const filterKey = $derived(
-    [
-      data.filters.version,
-      data.filters.status,
-      data.filters.search,
-      data.filters.sort,
-      data.filters.userText,
-      data.filters.page,
-      data.filters.limit
-    ].join('\u0000')
-  );
-  const selectionContextKey = $derived(
-    [filterKey, data.requestedCrashId ?? '', data.requestedGroupId ?? ''].join('\u0000')
-  );
   $effect(() => {
-    selectionContextKey;
-    crashRequest += 1;
+    data.list;
     picked = null;
-    loadingCrashId = null;
+    detailCache.clear();
+    loadedCrashes = {};
+    loadingCrashes = {};
+    return () => detailRequest?.abort();
   });
 
   $effect(() => {
-    filterKey;
-    listRevision;
-    const shouldLoad = data.deferListDetails;
-
-    detailedList = null;
+    const source = data.list;
     listDetailsFailed = false;
-    if (!browser || !shouldLoad) return;
+    if (!browser || !data.deferListDetails) return;
 
     const controller = new AbortController();
     const params = new URLSearchParams();
-    if (data.filters.version !== 'all') params.set('version', data.filters.version);
     if (data.filters.status !== 'all') params.set('status', data.filters.status);
-    if (data.filters.search) params.set('q', data.filters.search);
     if (data.filters.sort !== 'count') params.set('sort', data.filters.sort);
-    if (data.filters.userText) params.set('userText', 'yes');
     if (data.filters.page > 1) params.set('page', String(data.filters.page));
     if (data.filters.limit !== 25) params.set('limit', String(data.filters.limit));
-    const query = params.size ? `?${params}` : '';
 
-    void fetch(`/p/${encodeURIComponent(data.product.id)}/crashes/details${query}`, {
-      signal: controller.signal
-    })
-      .then(async (response) => {
+    void fetchQuietly(`/p/${encodeURIComponent(data.product.id)}/crashes/details?${params}`, {
+      signal: controller.signal,
+      priority: 'low'
+    }).then(async (response) => {
       if (!response.ok) throw new Error(`Crash list details failed (${response.status})`);
-
-      detailedList = await response.json() as ListResult;
+      const result = await response.json() as ListResult;
+      if (!controller.signal.aborted) enrichment = { source, result };
     }).catch((cause: unknown) => {
-      if (cause instanceof DOMException && cause.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
       console.error('Unable to load crash list details', cause);
       listDetailsFailed = true;
     });
@@ -149,66 +145,45 @@
     return () => controller.abort();
   });
 
-  async function showCrash(crashId: string, force = false, updateUrl = true) {
-    if (!force && (activeCrash?.id === crashId || loadingCrashId === crashId)) return;
-    const request = ++crashRequest;
-    loadingCrashId = crashId;
-    if (updateUrl) {
-      const url = new URL(page.url.href);
-      url.searchParams.delete('id');
-      url.searchParams.set('crash', crashId);
-      goto(url, { shallow: true, replace: true });
-    }
+  async function showCrash(summary: CrashSummary, group: CrashGroupSummary) {
+    detailRequest?.abort();
+    const source = data.list;
+    const initial = data.selected;
+    const cached = initial?.crash.id === summary.id ? initial : detailCache.get(summary.id);
+    const preview: CrashBundle = {
+      crash: { ...summary, build: summary.build ?? '' },
+      group: { ...group, crashes: [], notes: [], related: [] }
+    };
+    picked = { source, bundle: cached ?? preview, status: cached ? undefined : 'loading' };
+
+    const url = new URL(page.url.href);
+    url.searchParams.delete('id');
+    url.searchParams.set('crash', summary.id);
+    void goto(url, { shallow: true, replace: true });
+
+    if (cached) return;
+    const controller = new AbortController();
+    detailRequest = controller;
     try {
-      const r = await fetch(`/p/${encodeURIComponent(page.params.product!)}/crashes/detail/${encodeURIComponent(crashId)}`);
-
-      if (!r.ok) return;
-      const bundle = await r.json() as { crash: Crash; group: CrashGroup };
-      if (request === crashRequest) picked = bundle;
-    } finally {
-      if (request === crashRequest) loadingCrashId = null;
+      const response = await fetchQuietly(
+        `/p/${encodeURIComponent(data.product.id)}/crashes/detail/${encodeURIComponent(summary.id)}`,
+        { signal: controller.signal }
+      );
+      if (!response.ok) throw new Error(`Crash detail failed (${response.status})`);
+      const bundle = await response.json() as CrashBundle;
+      if (controller.signal.aborted || source !== data.list) return;
+      if (detailCache.size >= 16) {
+        const oldest = detailCache.keys().next().value;
+        if (oldest !== undefined) detailCache.delete(oldest);
+      }
+      detailCache.set(summary.id, bundle);
+      picked = { source, bundle };
+    } catch (cause) {
+      if (controller.signal.aborted || source !== data.list) return;
+      console.error('Unable to load crash detail', cause);
+      picked = { source, bundle: preview, status: 'error' };
     }
   }
-
-  async function firstCrashIdForGroup(groupId: string): Promise<string | null> {
-    const inline = crashesFor({
-      id: groupId,
-      crashes: list.groups.find((group) => group.id === groupId)?.crashes
-    })[0]?.id;
-    if (inline) return inline;
-
-    const params = new URLSearchParams({ limit: '1' });
-    if (data.filters.userText) params.set('hasUserText', 'true');
-    if (data.filters.version !== 'all') params.set('version', data.filters.version);
-    const response = await fetch(
-      `/p/${encodeURIComponent(data.product.id)}/crashes/${encodeURIComponent(groupId)}/events?${params}`
-    );
-    if (!response.ok) return null;
-    const body = await response.json() as { crashes: CrashSummary[] };
-    return body.crashes[0]?.id ?? null;
-  }
-
-  $effect(() => {
-    const requestedCrashId = data.requestedCrashId;
-    const groupId = data.requestedGroupId ?? list.groups[0]?.id ?? null;
-    const target = requestedCrashId ? `crash:${requestedCrashId}` : groupId ? `group:${groupId}` : null;
-    const key = `${selectionContextKey}\u0000${target ?? ''}`;
-    if (!browser || !target || picked || loadingCrashId || autoSelectionKey === key) return;
-    autoSelectionKey = key;
-
-    queueMicrotask(async () => {
-      if (picked || loadingCrashId || autoSelectionKey !== key) return;
-      if (requestedCrashId) {
-        await showCrash(requestedCrashId, false, false);
-        return;
-      }
-      if (!groupId) return;
-      const crashId = await firstCrashIdForGroup(groupId);
-      if (crashId && !picked && !loadingCrashId && autoSelectionKey === key) {
-        await showCrash(crashId, false, false);
-      }
-    });
-  });
 
   // ---- URL-driven filters ----
   async function updateParam(key: string, value: string, reset = false) {
@@ -243,21 +218,20 @@
     await goto(url, { reset: false, replace: true });
   }
 
-  // Selecting a group shows its newest crash and expands the row so the other
-  // crashes are there to pick from. The preview shipped with the list already
-  // names that crash, so no lookup is needed to find it.
-  async function selectGroup(id: string) {
-    pane.open = true;
-    if (!expanded.has(id)) toggleExpanded(id);
-    const crashId = await firstCrashIdForGroup(id);
-    if (crashId) await showCrash(crashId);
+  function selectGroup(groupId: string) {
+    const group = list.groups.find((row) => row.id === groupId);
+    const first = group && crashesFor(group)[0];
+    if (first) selectCrash(first.id, groupId);
+    else if (!expanded.has(groupId)) toggleExpanded(groupId);
   }
 
-  // Selecting a specific crash within an (expanded) group.
-  async function selectCrash(crashId: string, groupId: string) {
+  function selectCrash(crashId: string, groupId: string) {
     pane.open = true;
     if (!expanded.has(groupId)) toggleExpanded(groupId);
-    await showCrash(crashId);
+    if (activeCrash?.id === crashId && currentPick?.status !== 'error') return;
+    const group = list.groups.find((row) => row.id === groupId);
+    const crash = group && crashesFor(group).find((row) => row.id === crashId);
+    if (group && crash) void showCrash(crash, group);
   }
 
   // ---- Resizable split-pane ----
@@ -285,15 +259,6 @@
   }
 
   // ---- Form actions ----
-  // refreshAll refreshes the list; the detail pane is client-side state, so
-  // drop and reload the current pick afterward.
-  async function refreshAfterMutation() {
-    const id = activeCrash?.id ?? null;
-    picked = null;
-    await refreshAll();
-    if (id) await showCrash(id, true);
-  }
-
   async function setStatus(s: Status, fixedInVersion?: string | null) {
     if (!activeGroup) return;
     const body = new FormData();
@@ -301,7 +266,7 @@
     body.set('status', s);
     body.set('fixedInVersion', fixedInVersion ?? '');
     await fetch('?/setStatus', { method: 'POST', body });
-    await refreshAfterMutation();
+    await refreshAll();
   }
   async function addNote(noteBody: string) {
     if (!activeGroup) return;
@@ -310,14 +275,14 @@
     body.set('body', noteBody);
     body.set('author', 'you');
     await fetch('?/addNote', { method: 'POST', body });
-    await refreshAfterMutation();
+    await refreshAll();
   }
   async function updateNote(noteId: string, noteBody: string) {
     const body = new FormData();
     body.set('noteId', noteId);
     body.set('body', noteBody);
     await fetch('?/updateNote', { method: 'POST', body });
-    await refreshAfterMutation();
+    await refreshAll();
   }
   function confirmDeleteNote(noteId: string) {
     pendingConfirm = {
@@ -330,7 +295,7 @@
     const body = new FormData();
     body.set('noteId', noteId);
     await fetch('?/deleteNote', { method: 'POST', body });
-    await refreshAfterMutation();
+    await refreshAll();
   }
   async function merge(mergedId: string) {
     if (!activeGroup) return;
@@ -338,7 +303,7 @@
     body.set('primaryId', activeGroup.id);
     body.set('mergedId', mergedId);
     await fetch('?/merge', { method: 'POST', body });
-    await refreshAfterMutation();
+    await refreshAll();
   }
 
   function confirmDeleteCrash(crashId: string, groupId?: string) {
@@ -365,9 +330,8 @@
     forgetLoaded(groupId ?? activeCrash?.groupId ?? '');
     const url = new URL(page.url.href);
     if (activeCrash?.id === crashId) {
-      crashRequest += 1;
+      detailRequest?.abort();
       picked = null;
-      loadingCrashId = null;
       url.searchParams.delete('crash');
       url.searchParams.delete('id');
       pane.open = false;
@@ -387,9 +351,8 @@
     forgetLoaded(groupId);
     const url = new URL(page.url.href);
     if (activeGroup?.id === groupId || url.searchParams.get('id') === groupId) {
-      crashRequest += 1;
+      detailRequest?.abort();
       picked = null;
-      loadingCrashId = null;
       url.searchParams.delete('id');
       url.searchParams.delete('crash');
       pane.open = false;
@@ -477,7 +440,7 @@
 
     {#if listDetailsFailed}
       <div class="shrink-0 border-b border-amber-300/70 bg-amber-50 px-5 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-        Crash groups are available, but previews, trends, and versions could not be loaded.
+        Could not load 30-day trends and available versions.
       </div>
     {/if}
 
@@ -584,13 +547,17 @@
   <div
     bind:this={splitEl}
     class="min-w-0 shrink-0"
-    style:flex-basis={pane.open && activeCrash ? `${pane.pct}%` : '0%'}
-    style:display={pane.open && activeCrash ? 'block' : 'none'}
+    style:flex-basis={pane.open && (activeCrash || selectionFailed) ? `${pane.pct}%` : '0%'}
+    style:display={pane.open && (activeCrash || selectionFailed) ? 'block' : 'none'}
   >
     {#if activeGroup && activeCrash}
       <DetailPanel
         group={activeGroup}
         crash={activeCrash}
+        detailStatus={currentPick?.status}
+        onRetry={() => {
+          if (currentPick) void showCrash(currentPick.bundle.crash, currentPick.bundle.group);
+        }}
         onStatusChange={setStatus}
         onMerge={merge}
         onAddNote={addNote}
@@ -602,6 +569,11 @@
         canMerge={canMerge}
         onClose={() => pane.open = false}
       />
+    {:else if selectionFailed}
+      <div role="status" class="p-5 text-sm text-ink-muted dark:text-ink-mutedDark">
+        Unable to load the selected crash.
+        <button type="button" class="cursor-pointer underline" onclick={() => refreshAll()}>Retry</button>
+      </div>
     {/if}
   </div>
 

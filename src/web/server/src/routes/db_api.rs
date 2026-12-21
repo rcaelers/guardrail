@@ -430,7 +430,7 @@ const SYMBOL_PROJ: &str = "meta::id(id) AS id, meta::id(product_id) AS productId
 const GROUP_CRASH_PREVIEW: usize = 5;
 
 /// Lightweight member-crash projection (no minidump blob) shared by
-/// compose_group and the paged /crashes/{id}/crashes endpoint. Binds $gid.
+/// list previews, compose_group and the paged /crashes/{id}/crashes endpoint. Binds $gid.
 const GROUP_CRASHES_SELECT: &str = "
     SELECT
         created_at,
@@ -438,14 +438,13 @@ const GROUP_CRASHES_SELECT: &str = "
         meta::id(group_id)       AS groupId,
         meta::id(product_id)     AS productId,
         report.{ version, os, at, user, similarity, commit, signal, title, topFrame,
-                 file, line, address, platform, build, exceptionType,
-                 exceptionTypeShort } AS r
+                 file, line, address, platform, build, exceptionTypeShort } AS r,
+        (report.exceptionType ?? report.crash_info.type) AS exceptionType
     FROM crashes
     WHERE group_id = type::record('crash_groups', $gid)
 ";
 
-const GROUP_BASE_SELECT: &str = "
-    SELECT
+const GROUP_PROJ: &str = "
         meta::id(id)         AS id,
         meta::id(product_id) AS productId,
         fingerprint,
@@ -456,7 +455,6 @@ const GROUP_BASE_SELECT: &str = "
         IF assignee != NONE THEN meta::id(assignee) ELSE NONE END AS assignee,
         first_seen           AS firstSeen,
         last_seen            AS lastSeen
-    FROM crash_groups
 ";
 
 /// Moves the fields of a `report.{ ... } AS r` destructure up to the row's top
@@ -1708,6 +1706,8 @@ struct ListGroupsQuery {
     has_user_text: Option<bool>,
     /// Skip crash-level enrichment when the caller only needs the group rows.
     details: Option<bool>,
+    /// Include bounded member previews for the returned page, without trends.
+    previews: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -1729,9 +1729,9 @@ async fn list_groups_without_details(
     q: &ListGroupsQuery,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let sql = format!(
-        "{GROUP_BASE_SELECT}
+        "SELECT {GROUP_PROJ} FROM crash_groups
         WHERE product_id = type::record('products', $pid)
-        ORDER BY count DESC"
+        ORDER BY count DESC, id ASC"
     );
     let mut groups =
         run_value(db, &sql, vec![("pid", Value::String(q.product_id.clone()))]).await?;
@@ -1754,7 +1754,33 @@ async fn list_groups_without_details(
     let total = groups.len();
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(groups.len());
-    let groups: Vec<Value> = groups.into_iter().skip(offset).take(limit).collect();
+    let mut groups: Vec<Value> = groups.into_iter().skip(offset).take(limit).collect();
+
+    if q.previews == Some(true) && !groups.is_empty() {
+        let ids: Vec<String> = groups
+            .iter()
+            .map(|group| extract_short_id(group["id"].as_str().unwrap_or_default()))
+            .collect();
+        let previews = run_value(
+            db,
+            &format!(
+                "RETURN array::map($ids, |$gid| (
+                    {GROUP_CRASHES_SELECT} ORDER BY created_at DESC, id ASC LIMIT {GROUP_CRASH_PREVIEW}
+                ))"
+            ),
+            vec![("ids", json!(ids))],
+        )
+        .await?;
+        for (group, mut preview) in groups.iter_mut().zip(previews) {
+            if let Some(crashes) = preview.as_array_mut() {
+                for crash in crashes.iter_mut() {
+                    lift_report_fields(crash);
+                }
+                *group = apply_rep(std::mem::take(group), crashes.first());
+            }
+            group["crashes"] = preview;
+        }
+    }
 
     Ok(Json(json!({
         "groups": groups,
@@ -1773,9 +1799,9 @@ async fn list_groups(
         return list_groups_without_details(&db, &q).await;
     }
     let base_sql = format!(
-        "{GROUP_BASE_SELECT}
+        "SELECT {GROUP_PROJ} FROM crash_groups
         WHERE product_id = type::record('products', $pid)
-        ORDER BY count DESC"
+        ORDER BY count DESC, id ASC"
     );
     // Projects the same per-crash fields as compose_group's member list, so the
     // rows double as the expanded-row preview (`crashes`) on each group — the
@@ -1792,7 +1818,7 @@ async fn list_groups(
             (report.exceptionType     ?? report.crash_info.type) AS exceptionType
         FROM crashes
         WHERE product_id = type::record('products', $pid)
-        ORDER BY created_at DESC";
+        ORDER BY created_at DESC, id ASC";
     let (base_res, reps_res, user_text_res) = tokio::join!(
         run_value(&db, &base_sql, vec![("pid", Value::String(q.product_id.clone()))]),
         run_value(&db, reps_sql, vec![("pid", Value::String(q.product_id.clone()))]),
@@ -2016,7 +2042,7 @@ async fn get_group(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let db = s.user_db(&session).await?;
-    let g = compose_group(&db, &id).await?;
+    let g = compose_group(&db, &id, true).await?;
     match g {
         Some(v) => Ok(Json(v)),
         None => Err(not_found(&id)),
@@ -2116,15 +2142,21 @@ async fn list_group_crashes(
     Ok(Json(json!({ "crashes": crashes, "total": total })))
 }
 
+#[derive(Deserialize)]
+struct CrashDetailQuery {
+    compact: Option<bool>,
+}
+
 async fn get_crash(
     State(s): State<AppState>,
     session: Session,
     Path(crash_id): Path<String>,
+    Query(q): Query<CrashDetailQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let db = s.user_db(&session).await?;
     let crashes = run_value(
         &db,
-        "SELECT * FROM ONLY type::record('crashes', $cid)",
+        "SELECT id, product_id, group_id, created_at, report FROM ONLY type::record('crashes', $cid)",
         vec![("cid", Value::String(crash_id.clone()))],
     )
     .await?;
@@ -2132,8 +2164,18 @@ async fn get_crash(
         return Err(not_found(&crash_id));
     };
 
-    let (attachment_rows, annotation_rows) = tokio::join!(
-        load_attachment_rows(&db, &crash_id),
+    let group_id = row
+        .get("group_id")
+        .and_then(|v| v.as_str())
+        .map(extract_short_id)
+        .unwrap_or_default();
+    let attachments = async {
+        let rows = load_attachment_rows(&db, &crash_id).await?;
+        let missing = missing_attachment_objects(&s.storage, &rows).await;
+        Ok(split_crash_attachments(rows, &missing))
+    };
+    let ((attachments, user_text), annotation_rows, group) = tokio::try_join!(
+        attachments,
         run_value(
             &db,
             "SELECT key, value, source
@@ -2142,26 +2184,22 @@ async fn get_crash(
              ORDER BY source, key",
             vec![("cid", Value::String(crash_id.clone()))],
         ),
-    );
-
-    let attachment_rows = attachment_rows?;
-    let missing = missing_attachment_objects(&s.storage, &attachment_rows).await;
-    let (attachments, user_text) = split_crash_attachments(attachment_rows, &missing);
-    let annotations = build_annotations_map(annotation_rows?);
+        compose_group(&db, &group_id, !q.compact.unwrap_or(false)),
+    )?;
+    let annotations = build_annotations_map(annotation_rows);
 
     let mut crash_value = hydrate_crash(&row, attachments, user_text);
     if let Some(obj) = crash_value.as_object_mut() {
         obj.insert("annotations".into(), Value::Object(annotations));
     }
 
-    let group_id = row
-        .get("group_id")
-        .and_then(|v| v.as_str())
-        .map(extract_short_id)
-        .unwrap_or_default();
-    let Some(group) = compose_group(&db, &group_id).await? else {
+    let Some(mut group) = group else {
         return Err(not_found(&crash_id));
     };
+    if q.compact == Some(true) {
+        group = apply_rep(group, Some(&crash_value));
+        group["crashes"] = json!([]);
+    }
     Ok(Json(json!({ "crash": crash_value, "group": group })))
 }
 
@@ -2388,20 +2426,26 @@ pub(crate) fn fingerprint_similarity(a: &str, b: &str) -> f64 {
     prefix_score.max(overlap_score)
 }
 
-async fn compose_group(db: &Surreal<Any>, id: &str) -> Result<Option<Value>, (StatusCode, String)> {
+async fn compose_group(
+    db: &Surreal<Any>,
+    id: &str,
+    include_events: bool,
+) -> Result<Option<Value>, (StatusCode, String)> {
     let rows = run_value(
         db,
-        &format!("{GROUP_BASE_SELECT} WHERE meta::id(id) = $id LIMIT 1"),
+        &format!("SELECT {GROUP_PROJ} FROM ONLY type::record('crash_groups', $id)"),
         vec![("id", Value::String(id.into()))],
     )
     .await?;
-    let Some(base) = rows.into_iter().next() else {
+    let Some(base) = rows.into_iter().find(Value::is_object) else {
         return Ok(None);
     };
 
-    let rep_rows = run_value(
-        db,
-        "SELECT
+    let mut group = base;
+    if include_events {
+        let rep_rows = run_value(
+            db,
+            "SELECT
             created_at,
             report.title              AS title,
             report.topFrame           AS topFrame,
@@ -2416,26 +2460,23 @@ async fn compose_group(db: &Surreal<Any>, id: &str) -> Result<Option<Value>, (St
             report.similarity         AS similarity
          FROM crashes
          WHERE group_id = type::record('crash_groups', $gid)
-         ORDER BY created_at DESC LIMIT 1",
-        vec![("gid", Value::String(id.into()))],
-    )
-    .await?;
-    let rep = rep_rows.into_iter().next();
-    let mut group = apply_rep(base, rep.as_ref());
-    let group_obj = group.as_object_mut().unwrap();
-
-    let mut crash_rows = run_value(
-        db,
-        &format!("{GROUP_CRASHES_SELECT} ORDER BY created_at DESC"),
-        vec![("gid", Value::String(id.into()))],
-    )
-    .await?;
-    for row in &mut crash_rows {
-        lift_report_fields(row);
+         ORDER BY created_at DESC, id ASC LIMIT 1",
+            vec![("gid", Value::String(id.into()))],
+        )
+        .await?;
+        group = apply_rep(group, rep_rows.first());
+        let mut crash_rows = run_value(
+            db,
+            &format!("{GROUP_CRASHES_SELECT} ORDER BY created_at DESC, id ASC"),
+            vec![("gid", Value::String(id.into()))],
+        )
+        .await?;
+        for row in &mut crash_rows {
+            lift_report_fields(row);
+        }
+        group["count"] = json!(crash_rows.len());
+        group["crashes"] = Value::Array(crash_rows);
     }
-    let actual_count = crash_rows.len();
-    group_obj.insert("crashes".into(), Value::Array(crash_rows));
-    group_obj.insert("count".into(), json!(actual_count));
 
     let notes = run_value(
         db,
@@ -2444,10 +2485,9 @@ async fn compose_group(db: &Surreal<Any>, id: &str) -> Result<Option<Value>, (St
          WHERE source = 'user' AND group_id = type::record('crash_groups', $gid)
          ORDER BY created_at",
         vec![("gid", Value::String(id.into()))],
-    )
-    .await?;
-    group_obj.insert("notes".into(), Value::Array(notes));
+    );
 
+    let group_obj = group.as_object_mut().unwrap();
     let product_id = group_obj
         .get("productId")
         .and_then(|v| v.as_str())
@@ -2482,13 +2522,13 @@ async fn compose_group(db: &Surreal<Any>, id: &str) -> Result<Option<Value>, (St
                 IF assignee != NONE THEN meta::id(assignee) ELSE NONE END AS assignee
          FROM crash_groups
          WHERE product_id = type::record('products', $pid)
-           AND meta::id(id) != $gid",
+           AND id != type::record('crash_groups', $gid)",
         vec![
             ("pid", Value::String(product_id.clone())),
             ("gid", Value::String(id.into())),
         ],
-    )
-    .await?;
+    );
+    let (notes, candidates) = tokio::try_join!(notes, candidates)?;
 
     let mut scored: Vec<(f64, Value)> = Vec::new();
     for g in candidates {
@@ -2515,6 +2555,7 @@ async fn compose_group(db: &Surreal<Any>, id: &str) -> Result<Option<Value>, (St
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let related: Vec<Value> = scored.into_iter().take(RELATED_LIMIT).map(|(_, v)| v).collect();
+    group_obj.insert("notes".into(), Value::Array(notes));
     group_obj.insert("related".into(), Value::Array(related));
 
     Ok(Some(group))

@@ -26,6 +26,15 @@ export function readCsrfToken(): string | null {
 
 let installed = false;
 
+const quiet = Symbol('quiet request');
+type FetchOptions = RequestInit & { [quiet]?: boolean };
+
+/** Fetch data whose loading state is handled by the component. */
+export function fetchQuietly(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const options: FetchOptions = { ...init, [quiet]: true };
+  return fetch(input, options);
+}
+
 /** Patch `window.fetch` to add the CSRF header to same-origin mutating requests. */
 export function installCsrfFetch(): void {
   if (!browser || installed) return;
@@ -33,7 +42,7 @@ export function installCsrfFetch(): void {
 
   const original = window.fetch.bind(window);
 
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  window.fetch = (input: RequestInfo | URL, init?: FetchOptions): Promise<Response> => {
     let sameOrigin = false;
     try {
       const method = (
@@ -59,7 +68,7 @@ export function installCsrfFetch(): void {
       // Never let CSRF wiring break a request; the server still enforces.
     }
 
-    const finishBusy = sameOrigin ? beginBusy() : undefined;
+    const finishBusy = sameOrigin && !init?.[quiet] ? beginBusy() : undefined;
     try {
       const response = original(input, init);
       return finishBusy ? response.finally(finishBusy) : response;

@@ -96,7 +96,7 @@
   </div>
   <SignalChip signal={exception} />
   <div class="text-sm font-medium tabular-nums text-ink dark:text-ink-dark">{fmtInt(g.count)}</div>
-  <Sparkline trend={g.trend} count={g.count} />
+  <Sparkline trend={g.trend} />
   <StatusPill status={g.status} />
   <div class="flex justify-end">
     {#if canDelete && onDeleteGroup}

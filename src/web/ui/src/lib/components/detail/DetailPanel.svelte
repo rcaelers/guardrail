@@ -26,6 +26,8 @@
   interface Props {
     group: CrashGroup;
     crash: Crash;
+    detailStatus?: 'loading' | 'error';
+    onRetry?: () => void;
     onStatusChange: (s: Status, fixedInVersion?: string | null) => void;
     onMerge: (mergedId: string) => void;
     onAddNote: (body: string) => void;
@@ -42,6 +44,8 @@
   let {
     group,
     crash,
+    detailStatus,
+    onRetry,
     onStatusChange,
     onMerge,
     onAddNote,
@@ -108,12 +112,16 @@
     fetch(`/p/${encodeURIComponent(productId)}/crashes/attachments/${encodeURIComponent(attachmentId)}`)
       .then((r) => {
         if (r.ok) return r.text();
-        userTextErrorStatus = r.status;
+        if (userTextForId === crashId) userTextErrorStatus = r.status;
         return Promise.reject(new Error(`user-text fetch ${r.status}`));
       })
-      .then((text) => { userTextBody = text; })
+      .then((text) => {
+        if (userTextForId === crashId) userTextBody = text;
+      })
       .catch((e) => { console.error('user-text load failed:', e); })
-      .finally(() => { userTextLoading = false; });
+      .finally(() => {
+        if (userTextForId === crashId) userTextLoading = false;
+      });
   }
 
   $effect(() => {
@@ -250,6 +258,16 @@
 
   <!-- Body -->
   <div class="scroll-clean flex-1 overflow-auto px-7 py-5">
+  {#if detailStatus === 'loading'}
+    <p role="status" class="text-[12px] text-ink-muted dark:text-ink-mutedDark">Loading crash report…</p>
+  {:else if detailStatus === 'error'}
+    <p role="status" class="text-[12px] text-red-600 dark:text-red-400">
+      Unable to load the crash report.
+      {#if onRetry}
+        <button type="button" class="cursor-pointer underline" onclick={onRetry}>Retry</button>
+      {/if}
+    </p>
+  {:else}
     {#if tab === 'stack'}<StackTab {crash} />{/if}
     {#if tab === 'threads'}<ThreadsTab {crash} />{/if}
     {#if tab === 'modules'}<ModulesTab {crash} />{/if}
@@ -306,5 +324,6 @@
         onDelete={onDeleteNote}
         {readOnly}
       />{/if}
+  {/if}
   </div>
 </div>

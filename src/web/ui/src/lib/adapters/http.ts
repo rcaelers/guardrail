@@ -320,8 +320,9 @@ export function httpAdapter(baseUrl: string, cookieHeader: string = ''): Guardra
       const r = await req(`/crashes/${encodeURIComponent(groupId)}/crashes${suffix}`);
       return json<GroupCrashesResult>(r, 'listGroupCrashes');
     },
-    async getCrash(id) {
-      const r = await req(`/crashes/by-crash/${encodeURIComponent(id)}`);
+    async getCrash(id, opts) {
+      const suffix = opts?.compact ? '?compact=true' : '';
+      const r = await req(`/crashes/by-crash/${encodeURIComponent(id)}${suffix}`);
       if (r.status === 404) return null;
       return json<{ crash: Crash; group: CrashGroup }>(r, 'getCrash');
     },

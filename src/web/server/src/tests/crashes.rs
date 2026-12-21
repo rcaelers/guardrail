@@ -397,6 +397,53 @@ async fn test_list_groups_without_details_uses_group_rows() {
     assert!(group.get("trend").is_none());
 }
 
+#[tokio::test]
+async fn test_crash_page_requests_bound_the_work_for_large_groups() {
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[0].id;
+    let gid = create_test_crash_group(&app.db, pid).await;
+    for _ in 0..132 {
+        create_test_crash_in_group(&app.db, pid, &gid).await;
+    }
+    app.db
+        .query("UPDATE type::record('crash_groups', $gid) SET count = 132")
+        .bind(("gid", gid.clone()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let list_uri = format!("/crashes?productId={pid}&details=false&previews=true&limit=1");
+    let (status, list) = app.call_json("GET", &list_uri, None, Some(&f.non_admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let group = &list["groups"][0];
+    assert_eq!(group["id"], gid);
+    assert_eq!(group["count"], 132);
+    assert_eq!(group["title"], "Test crash");
+    assert!(group.get("trend").is_none());
+    let members = group["crashes"].as_array().expect("bounded preview");
+    assert_eq!(members.len(), 5);
+    let cid = members[0]["id"].as_str().expect("preview has a crash id");
+    let uri = format!("/crashes/by-crash/{cid}");
+
+    let (status, detail) = app
+        .call_json("GET", &format!("{uri}?compact=true"), None, Some(&f.non_admin))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["crash"]["id"], cid);
+    assert_eq!(detail["group"]["id"], gid);
+    assert_eq!(detail["group"]["count"], 132);
+    assert_eq!(detail["group"]["crashes"], json!([]));
+
+    let (status, full) = app.call_json("GET", &uri, None, Some(&f.non_admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["crash"], full["crash"]);
+    assert_eq!(detail["group"]["notes"], full["group"]["notes"]);
+    assert_eq!(detail["group"]["related"], full["group"]["related"]);
+    assert_eq!(full["group"]["crashes"].as_array().map(Vec::len), Some(132));
+}
+
 // API calls:
 // | Method | Route               |
 // | ------ | ------------------- |
