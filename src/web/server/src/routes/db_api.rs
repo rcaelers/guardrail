@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
+use surrealdb::types::RecordId;
 use tower_sessions::Session;
 
 use crate::AppState;
@@ -428,6 +429,19 @@ const SYMBOL_PROJ: &str = "meta::id(id) AS id, meta::id(product_id) AS productId
 /// Member crashes shipped inline with each group in the list response, so the
 /// UI can expand a group row without a round trip.
 const GROUP_CRASH_PREVIEW: usize = 5;
+
+const CRASH_SUMMARIES_SELECT: &str = "
+    SELECT
+        group_id,
+        created_at,
+        meta::id(id) AS id,
+        IF group_id != NONE THEN meta::id(group_id) ELSE NONE END AS groupId,
+        meta::id(product_id) AS productId,
+        report.{ title, topFrame, file, line, version, build, address, platform,
+                 os, at, user, commit, signal, exceptionTypeShort, similarity } AS r,
+        (report.exceptionType ?? report.crash_info.type) AS exceptionType
+    FROM crashes
+";
 
 /// Lightweight member-crash projection (no minidump blob) shared by
 /// list previews, compose_group and the paged /crashes/{id}/crashes endpoint. Binds $gid.
@@ -1761,24 +1775,46 @@ async fn list_groups_without_details(
             .iter()
             .map(|group| extract_short_id(group["id"].as_str().unwrap_or_default()))
             .collect();
-        let previews = run_value(
-            db,
-            &format!(
-                "RETURN array::map($ids, |$gid| (
-                    {GROUP_CRASHES_SELECT} ORDER BY created_at DESC, id ASC LIMIT {GROUP_CRASH_PREVIEW}
-                ))"
-            ),
-            vec![("ids", json!(ids))],
-        )
-        .await?;
-        for (group, mut preview) in groups.iter_mut().zip(previews) {
-            if let Some(crashes) = preview.as_array_mut() {
-                for crash in crashes.iter_mut() {
-                    lift_report_fields(crash);
+        // Avoid running a separate SELECT for every group inside the database.
+        // That query shape stalled the production datastore during rollout.
+        let group_records: Vec<_> = ids
+            .iter()
+            .map(|id| RecordId::new("crash_groups", id.clone()))
+            .collect();
+        let query = db
+            .query(format!(
+                "{CRASH_SUMMARIES_SELECT}
+                 WHERE product_id = type::record('products', $pid) AND group_id IN $ids
+                 ORDER BY created_at DESC, id ASC TIMEOUT 3s"
+            ))
+            .bind(("pid", q.product_id.clone()))
+            .bind(("ids", group_records));
+        let previews = async {
+            let mut response = query.await.map_err(server_error)?;
+            response.take::<Vec<Value>>(0).map_err(server_error)
+        };
+        // A preview failure should still leave the list usable. The UI can
+        // fall back to the existing single-group occurrence lookup.
+        if let Ok(rows) = previews.await {
+            let mut previews: HashMap<String, Vec<Value>> = HashMap::new();
+            for mut crash in rows {
+                let Some(id) = crash["groupId"].as_str().map(extract_short_id) else {
+                    continue;
+                };
+                let preview = previews.entry(id).or_default();
+                if preview.len() < GROUP_CRASH_PREVIEW {
+                    lift_report_fields(&mut crash);
+                    if let Some(obj) = crash.as_object_mut() {
+                        obj.remove("group_id");
+                    }
+                    preview.push(crash);
                 }
-                *group = apply_rep(std::mem::take(group), crashes.first());
             }
-            group["crashes"] = preview;
+            for (group, id) in groups.iter_mut().zip(ids) {
+                let preview = previews.remove(&id).unwrap_or_default();
+                *group = apply_rep(std::mem::take(group), preview.first());
+                group["crashes"] = Value::Array(preview);
+            }
         }
     }
 
@@ -1806,22 +1842,14 @@ async fn list_groups(
     // Projects the same per-crash fields as compose_group's member list, so the
     // rows double as the expanded-row preview (`crashes`) on each group — the
     // UI expands a group without a round trip.
-    let reps_sql = "
-        SELECT
-            group_id,
-            created_at,
-            meta::id(id)              AS id,
-            IF group_id != NONE THEN meta::id(group_id) ELSE NONE END AS groupId,
-            meta::id(product_id)      AS productId,
-            report.{ title, topFrame, file, line, version, build, address, platform,
-                     os, at, user, commit, signal, exceptionTypeShort, similarity } AS r,
-            (report.exceptionType     ?? report.crash_info.type) AS exceptionType
-        FROM crashes
+    let reps_sql = format!(
+        "{CRASH_SUMMARIES_SELECT}
         WHERE product_id = type::record('products', $pid)
-        ORDER BY created_at DESC, id ASC";
+        ORDER BY created_at DESC, id ASC"
+    );
     let (base_res, reps_res, user_text_res) = tokio::join!(
         run_value(&db, &base_sql, vec![("pid", Value::String(q.product_id.clone()))]),
-        run_value(&db, reps_sql, vec![("pid", Value::String(q.product_id.clone()))]),
+        run_value(&db, &reps_sql, vec![("pid", Value::String(q.product_id.clone()))]),
         user_text_crash_ids(
             &db,
             "product_id = type::record('products', $pid)",
