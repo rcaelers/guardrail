@@ -6,9 +6,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 use tokio::sync::Mutex;
 
-// How long a cached authenticated DB handle stays valid.  Kept well below the
-// JWT session duration (60 min default) so admin-status changes propagate
-// within a reasonable window.
+// Keep handles well below the JWT session duration. Callers verify the
+// persisted identity and privileges before looking up a user handle.
 const TTL: Duration = Duration::from_secs(300);
 
 type Inner = HashMap<String, (Arc<Surreal<Any>>, Instant)>;

@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use time::OffsetDateTime;
 use data::api_token::{ApiToken, ENTITLEMENT_INVITATION_CREATE};
@@ -62,13 +62,16 @@ fn invitation_has_reached_use_limit(invitation: &Invitation) -> bool {
 
 /// Invitation API routes, to be nested under /api/v1 in main.rs.
 pub fn api_router() -> Router<AppState> {
-    Router::new()
-        .route("/invitations", get(list_invitations).post(create_invitation))
-        .route("/invitations/{id}", put(update_invitation).delete(delete_invitation))
-        .route("/invitations/{id}/revoke", axum::routing::post(revoke_invitation))
-        .route("/invitations/{id}/send", axum::routing::post(send_invitation_email))
-        .route("/invitations/redeem/{code}", get(get_invite_info).post(redeem_invite_json))
-        .route("/invitations/redeem/{code}/setup-url", axum::routing::post(refresh_setup_url))
+    rest_router()
+}
+
+define_rest_routes! {
+    "/invitations" => get(list_invitations).post(create_invitation),
+    "/invitations/{id}" => put(update_invitation).delete(delete_invitation),
+    "/invitations/{id}/revoke" => post(revoke_invitation),
+    "/invitations/{id}/send" => post(send_invitation_email),
+    "/invitations/redeem/{code}" => get(get_invite_info).post(redeem_invite_json),
+    "/invitations/redeem/{code}/setup-url" => post(refresh_setup_url),
 }
 
 /// Web routes for the invitation redemption flow.
@@ -112,6 +115,26 @@ struct UpdateInvitationRequest {
     max_uses: Option<u32>,
 }
 
+fn can_manage_entire_invitation(
+    invitation: &Invitation,
+    user_id: &str,
+    maintained: &[String],
+) -> bool {
+    !invitation.is_admin
+        && (invitation.created_by == user_id || !invitation.grants.is_empty())
+        && invitation.grants.iter().all(|grant| maintained.contains(&grant.product_id))
+}
+
+fn scope_invitation(invitation: &mut Invitation, user_id: &str, maintained: &[String]) {
+    if !can_manage_entire_invitation(invitation, user_id, maintained) {
+        invitation.code.clear();
+        invitation.email_to = None;
+        invitation.accepted_username = None;
+        invitation.accepted_email = None;
+    }
+    invitation.grants.retain(|grant| maintained.contains(&grant.product_id));
+}
+
 async fn list_invitations(
     State(state): State<AppState>,
     session: Session,
@@ -132,9 +155,7 @@ async fn list_invitations(
     // also grants access to other products must not reveal those grants.
     if !user.is_admin() {
         for invitation in &mut invitations {
-            invitation
-                .grants
-                .retain(|g| maintained_ids.contains(&g.product_id));
+            scope_invitation(invitation, &user.active().id, &maintained_ids);
         }
     }
 
@@ -268,12 +289,7 @@ async fn send_invitation_email(
     if !user.is_admin() {
         let maintained_ids =
             access::get_maintained_product_ids(&state.repo.db, &user.active().id).await?;
-        let has_overlap = invitation
-            .grants
-            .iter()
-            .any(|g| maintained_ids.contains(&g.product_id))
-            || invitation.created_by == user.active().id;
-        if !has_overlap {
+        if !can_manage_entire_invitation(&invitation, &user.active().id, &maintained_ids) {
             return Err(AppError::forbidden());
         }
     }
@@ -303,12 +319,12 @@ async fn update_invitation(
         return Err(AppError::failure("Invitation has already been used"));
     }
 
-    let (grants, is_admin) = if user.is_admin() {
-        (body.grants, body.is_admin)
+    let maintained_ids = if user.is_admin() {
+        None
     } else {
-        let maintained_ids =
-            access::get_maintained_product_ids(&state.repo.db, &user.active().id).await?;
-
+        Some(access::get_maintained_product_ids(&state.repo.db, &user.active().id).await?)
+    };
+    let (grants, is_admin, expires_at, max_uses) = if let Some(maintained_ids) = &maintained_ids {
         let has_overlap = invitation
             .grants
             .iter()
@@ -331,15 +347,23 @@ async fn update_invitation(
             .cloned()
             .collect();
         merged.extend(body.grants);
-        (merged, invitation.is_admin)
+        let (expires_at, max_uses) =
+            if can_manage_entire_invitation(&invitation, &user.active().id, maintained_ids) {
+                (body.expires_at, body.max_uses)
+            } else {
+                (invitation.expires_at, invitation.max_uses)
+            };
+        (merged, invitation.is_admin, expires_at, max_uses)
+    } else {
+        (body.grants, body.is_admin, body.expires_at, body.max_uses)
     };
 
-    let updated = repos::invitation::InvitationRepo::update(
+    let mut updated = repos::invitation::InvitationRepo::update(
         &state.repo.db,
         &id,
         UpdateInvitation {
-            expires_at: body.expires_at,
-            max_uses: body.max_uses,
+            expires_at,
+            max_uses,
             is_admin,
             grants,
         },
@@ -347,6 +371,9 @@ async fn update_invitation(
     .await
     .map_err(AppError::internal)?
     .ok_or_else(|| AppError::not_found("Invitation not found"))?;
+    if let Some(maintained_ids) = &maintained_ids {
+        scope_invitation(&mut updated, &user.active().id, maintained_ids);
+    }
 
     Ok(Json(updated))
 }
@@ -403,7 +430,7 @@ async fn revoke_invitation(
         .cloned()
         .collect();
 
-    if remaining_grants.is_empty() {
+    if remaining_grants.is_empty() && !invitation.is_admin {
         repos::invitation::InvitationRepo::revoke(&state.repo.db, &id)
             .await
             .map_err(AppError::internal)?;
@@ -431,12 +458,7 @@ async fn delete_invitation(
 
         let maintained_ids =
             access::get_maintained_product_ids(&state.repo.db, &user.active().id).await?;
-        let can_delete = invitation.created_by == user.active().id
-            || invitation
-                .grants
-                .iter()
-                .any(|g| maintained_ids.contains(&g.product_id));
-        if !can_delete {
+        if !can_manage_entire_invitation(&invitation, &user.active().id, &maintained_ids) {
             return Err(AppError::forbidden());
         }
     }
@@ -502,6 +524,19 @@ fn invitation_display_name(
     }
 }
 
+// Provider errors may include response bodies, internal URLs or setup tokens.
+// Keep the browser response and logs independent of the upstream message.
+fn provisioning_error(error: crate::provisioner::ProvisionerError) -> AppError {
+    use crate::provisioner::ProvisionerError;
+    match error {
+        ProvisionerError::UserAlreadyExists(_) => AppError::failure("User already exists"),
+        ProvisionerError::ApiError(_) | ProvisionerError::HttpError(_) => {
+            tracing::warn!("identity provider failed during invitation setup");
+            AppError::failure("Unable to set up the account. Please try again later.")
+        }
+    }
+}
+
 async fn redeem_invite_json(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -540,10 +575,7 @@ async fn redeem_invite_json(
         let setup_url = provisioner
             .create_setup_url(&pending.sub)
             .await
-            .map_err(|e| {
-                tracing::warn!("re-issue setup URL for invite {code}: {e}");
-                AppError::failure(e.to_string())
-            })?;
+            .map_err(provisioning_error)?;
         return Ok(Json(match setup_url {
             Some(url) => serde_json::json!({ "setup_url": url.to_string() }),
             None => serde_json::json!({ "redirect_url": "/auth/login/start" }),
@@ -558,10 +590,7 @@ async fn redeem_invite_json(
             last_name: body.last_name.clone(),
         })
         .await
-        .map_err(|e| {
-            tracing::warn!("provisioner error for invite {code}: {e}");
-            AppError::failure(e.to_string())
-        })?;
+        .map_err(provisioning_error)?;
 
     let setup_url_str = provisioned.setup_url.as_ref().map(|u| u.to_string());
     let display_name = invitation_display_name(
@@ -633,12 +662,9 @@ async fn refresh_setup_url(
     let setup_url = provisioner
         .create_setup_url(&pending.sub)
         .await
-        .map_err(|e| {
-            tracing::warn!("refresh setup URL for invite {code}: {e}");
-            AppError::failure(e.to_string())
-        })?;
+        .map_err(provisioning_error)?;
 
-    tracing::info!(code, sub = %pending.sub, ?setup_url, "refreshed setup URL for pending invite");
+    tracing::info!("refreshed setup URL for pending invite");
     Ok(Json(match setup_url {
         Some(url) => serde_json::json!({ "setup_url": url.to_string() }),
         None => serde_json::json!({ "redirect_url": "/auth/login/start" }),
@@ -683,10 +709,7 @@ async fn show_invite_form(
             provisioner
                 .create_setup_url(&pending.sub)
                 .await
-                .map_err(|e| {
-                    tracing::warn!("re-issue setup URL for invite {code}: {e}");
-                    AppError::failure(e.to_string())
-                })?
+                .map_err(provisioning_error)?
                 .map(|u| u.to_string())
                 .unwrap_or_else(|| "/auth/login/start".to_string())
         } else {
@@ -739,10 +762,7 @@ async fn redeem_invite(
             last_name: non_empty(form.last_name),
         })
         .await
-        .map_err(|e| {
-            tracing::warn!("provisioner error for invite {code}: {e}");
-            AppError::failure(e.to_string())
-        })?;
+        .map_err(provisioning_error)?;
 
     let setup_url_str = provisioned.setup_url.as_ref().map(|u| u.to_string());
 

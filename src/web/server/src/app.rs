@@ -229,7 +229,7 @@ impl GuardrailWebApp {
             .with_secure(use_secure_cookies);
 
         let api_v1 = Router::new()
-            .merge(db_api::router())
+            .merge(db_api::router(state))
             .merge(invite::api_router());
 
         async fn live() -> StatusCode {

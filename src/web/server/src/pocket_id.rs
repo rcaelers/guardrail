@@ -146,10 +146,7 @@ impl PocketIdProvisioner {
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ProvisionerError::ApiError(format!(
-                "user search returned {status}: {body}"
-            )));
+            return Err(ProvisionerError::ApiError(format!("user search returned {status}")));
         }
 
         let list: PocketIdUserList = response
@@ -210,10 +207,7 @@ impl PocketIdProvisioner {
             return Err(ProvisionerError::UserAlreadyExists(req.username.clone()));
         }
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ProvisionerError::ApiError(format!(
-                "create user returned {status}: {body}"
-            )));
+            return Err(ProvisionerError::ApiError(format!("create user returned {status}")));
         }
 
         let user: CreateUserResponse = response
@@ -248,10 +242,9 @@ impl PocketIdProvisioner {
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            tracing::warn!(user_id, ttl, endpoint = %url, %status, body, "PocketID one-time-access-token request failed");
+            tracing::warn!(user_id, ttl, endpoint = %url, %status, "PocketID one-time-access-token request failed");
             return Err(ProvisionerError::ApiError(format!(
-                "one-time-access-token returned {status}: {body}"
+                "one-time-access-token returned {status}"
             )));
         }
 

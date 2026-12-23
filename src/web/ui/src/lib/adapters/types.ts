@@ -611,6 +611,7 @@ export interface GuardrailAdapter {
   getProductEmailSettings(id: string): Promise<ProductEmailSettings>;
   updateProductEmailSettings(id: string, settings: ProductEmailSettings): Promise<ProductEmailSettings>;
   updateProductToken(id: string, token?: string): Promise<Product>;
+  getProductToken(id: string): Promise<{ productToken: string }>;
   getProcessorSettings(id: string): Promise<ProcessorSettings>;
   updateProcessorSettings(id: string, settings: Pick<ProcessorSettings, 'skip_patterns' | 'end_patterns' | 'delimiter' | 'maximum_frame_count' | 'skip_untrusted_frames' | 'fold_module_case'>): Promise<ProcessorSettings>;
   getMinidumpSettings(id: string): Promise<MinidumpSettings>;
@@ -622,7 +623,7 @@ export interface GuardrailAdapter {
 
   // --- users ---
   listUsers(): Promise<User[]>;
-  findUser(q: string): Promise<User | null>;
+  findUser(q: string, productId: string): Promise<Pick<User, 'id'> | null>;
   createUser(spec: { email: string; name?: string; isAdmin?: boolean }): Promise<User>;
   updateUser(id: string, patch: { email?: string; name?: string }): Promise<User>;
   deleteUser(id: string): Promise<void>;

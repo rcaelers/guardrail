@@ -18,7 +18,8 @@ DEFINE FIELD description ON TABLE products TYPE string ASSERT $value != NONE DEF
 DEFINE FIELD color ON TABLE products TYPE string ASSERT $value != NONE DEFAULT "#6b7280";
 DEFINE FIELD public ON TABLE products TYPE bool ASSERT $value != NONE DEFAULT false;
 DEFINE FIELD accepting_crashes ON TABLE products TYPE bool ASSERT $value != NONE DEFAULT true;
-DEFINE FIELD product_token ON TABLE products TYPE string ASSERT $value != NONE;
+DEFINE FIELD product_token ON TABLE products TYPE string ASSERT $value != NONE
+	PERMISSIONS FOR select WHERE fn::auth::is_product_admin(id) FOR create, update FULL;
 DEFINE FIELD metadata ON TABLE products TYPE object FLEXIBLE ASSERT $value != NONE DEFAULT {};
 DEFINE FIELD created_at ON TABLE products TYPE datetime ASSERT $value != NONE DEFAULT time::now();
 DEFINE FIELD updated_at ON TABLE products TYPE datetime ASSERT $value != NONE DEFAULT time::now();
@@ -88,7 +89,7 @@ DEFINE FIELD updated_at ON TABLE app_settings TYPE datetime ASSERT $value != NON
 DEFINE TABLE users SCHEMAFULL
 	PERMISSIONS
 		FOR select WHERE fn::auth::is_admin()
-			OR username = fn::auth::username()
+			OR id = fn::auth::user_id()
 			OR fn::auth::shares_admin_product_with_user(id)
 		-- Only admins may create users through an RLS-scoped connection. Just-in-time
 		-- provisioning (OIDC login / invitations) runs on the root connection, which
@@ -409,27 +410,20 @@ DEFINE FIELD data ON TABLE sessions TYPE bytes ASSERT $value != NONE;
 -- ============================================================
 
 DEFINE FUNCTION OVERWRITE fn::auth::username() -> option<string> {
-	RETURN IF $auth.username != NONE THEN $auth.username ELSE $token.username END;
+	RETURN IF fn::auth::user_id() != NONE THEN $token.username ELSE NONE END;
 };
 
 DEFINE FUNCTION OVERWRITE fn::auth::user_id() -> option<record<users>> {
-	RETURN (SELECT VALUE id FROM users WHERE username = fn::auth::username() LIMIT 1)[0];
+	RETURN IF $token.user_id != NONE AND $token.user_id != NULL
+		THEN type::record('users', $token.user_id)
+		ELSE NONE
+	END;
 };
 
 DEFINE FUNCTION OVERWRITE fn::auth::is_admin() -> bool {
-	-- Admin status is determined solely by the server-issued `is_admin` claim
-	-- and the persisted `is_admin` flag. There is deliberately no magic-username
-	-- shortcut: a username is attacker-influenceable (OIDC `preferred_username`),
-	-- so granting admin to anyone called "admin" was a privilege-escalation hole.
-	RETURN $auth.is_admin = true
-		OR $token.is_admin = true
-		OR array::len((
-			SELECT VALUE id
-			FROM users
-			WHERE username = fn::auth::username()
-			  AND is_admin = true
-			LIMIT 1
-		)) > 0;
+	-- Guardrail issues the claim from the persisted user. Anonymous JWTs
+	-- carry no user ID and cannot inherit any account's privileges.
+	RETURN fn::auth::user_id() != NONE AND $token.is_admin = true;
 };
 
 -- A "product admin" is anyone with the `maintainer` role on that product

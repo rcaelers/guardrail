@@ -296,9 +296,9 @@
         <!-- Code + copy -->
         <div class="flex min-w-0 items-center gap-1.5">
           <code class="truncate rounded bg-surface-panel dark:bg-surface-panelDark px-1.5 py-0.5 font-mono text-[11px]">
-            {inv.code.slice(0, 12)}…
+            {inv.code ? `${inv.code.slice(0, 12)}…` : '—'}
           </code>
-          {#if isRedeemable}
+          {#if isRedeemable && inv.code}
             <button
               type="button"
               onclick={() => copyLink(inv.code)}
@@ -348,11 +348,13 @@
         <!-- Actions -->
         <div class="flex justify-end gap-1.5">
           {#if inv.status !== 'Revoked' && !isUsed}
-            <button
-              type="button"
-              onclick={() => startResend(inv)}
-              class="rounded-md border border-line dark:border-line-dark bg-transparent px-2.5 py-1 text-[11.5px]"
-            >{resendingId === inv.id ? 'Close' : 'Resend'}</button>
+            {#if inv.code}
+              <button
+                type="button"
+                onclick={() => startResend(inv)}
+                class="rounded-md border border-line dark:border-line-dark bg-transparent px-2.5 py-1 text-[11.5px]"
+              >{resendingId === inv.id ? 'Close' : 'Resend'}</button>
+            {/if}
             <button
               type="button"
               onclick={() => startEdit(inv)}
@@ -367,14 +369,16 @@
               >Revoke</button>
             </form>
           {/if}
-          <form method="POST" action="?/delete" use:enhance>
-            <input type="hidden" name="id" value={inv.id} />
-            <button
-              type="button"
-              onclick={(e) => { pendingConfirm = { message: 'Permanently delete this invitation?', confirmLabel: 'Delete', form: (e.currentTarget as HTMLElement).closest('form')! }; }}
-              class="rounded-md border border-line dark:border-line-dark bg-transparent px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-red-600"
-            >Delete</button>
-          </form>
+          {#if inv.code}
+            <form method="POST" action="?/delete" use:enhance>
+              <input type="hidden" name="id" value={inv.id} />
+              <button
+                type="button"
+                onclick={(e) => { pendingConfirm = { message: 'Permanently delete this invitation?', confirmLabel: 'Delete', form: (e.currentTarget as HTMLElement).closest('form')! }; }}
+                class="rounded-md border border-line dark:border-line-dark bg-transparent px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-red-600"
+              >Delete</button>
+            </form>
+          {/if}
         </div>
       </div>
 
@@ -426,6 +430,7 @@
                   name="expires_at"
                   type="date"
                   bind:value={editExpiresAt}
+                  disabled={!inv.code}
                   class="rounded-md border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-3 py-1.5 text-[13px]"
                 />
               </label>

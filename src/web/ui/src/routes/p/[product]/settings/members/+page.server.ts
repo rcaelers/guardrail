@@ -32,7 +32,7 @@ export const actions: Actions = {
     const newRole = String(form.get('role') ?? 'readonly') as Role;
     if (!userId) return fail(400, { error: 'missing userId' });
     if (!locals.user.isAdmin) {
-      const found = await adapter.findUser(userId);
+      const found = await adapter.findUser(userId, product.id);
       if (!found) return fail(400, { error: `No user found for "${userId}".` });
       userId = found.id;
     }

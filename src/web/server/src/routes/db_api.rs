@@ -13,8 +13,9 @@ use crate::auth_user::AuthenticatedUser;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{Next, from_fn_with_state},
     response::Response,
     routing::{delete, get, patch, post},
 };
@@ -39,66 +40,74 @@ use crate::AppState;
 
 const ANON_CACHE_KEY: &str = "__anon__";
 
-pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api-tokens", get(list_all_api_tokens).post(create_admin_api_token))
-        .route("/api-tokens/{id}", patch(update_admin_api_token).delete(delete_admin_api_token))
-        .route("/api-tokens/entitlements", get(list_entitlements_handler))
-        .route("/attachments/{id}/download", get(download_attachment))
-        .route("/crashes", get(list_groups))
-        .route("/crashes/metadata", get(crash_list_metadata))
-        .route("/crashes/{id}", get(get_group).delete(delete_group))
-        .route("/crashes/{id}/crashes", get(list_group_crashes))
-        .route("/crashes/{id}/merge", post(merge_groups))
-        .route("/crashes/{id}/notes", post(add_note))
-        .route("/crashes/notes/{note_id}", post(update_note).delete(delete_note))
-        .route("/crashes/{id}/status", post(set_status))
-        .route("/crashes/by-crash/{crash_id}", get(get_crash).delete(delete_crash))
-        .route("/products", get(list_products).post(create_product))
-        .route("/products/{id}", get(get_product).post(update_product).delete(delete_product))
-        .route(
-            "/products/{id}/email-settings",
-            get(get_product_email_settings).post(update_product_email_settings),
+pub fn router(state: &AppState) -> Router<AppState> {
+    rest_router().route_layer(from_fn_with_state(state.clone(), verify_impersonator))
+}
+
+define_rest_routes! {
+    "/api-tokens" => get(list_all_api_tokens).post(create_admin_api_token),
+    "/api-tokens/{id}" => patch(update_admin_api_token).delete(delete_admin_api_token),
+    "/api-tokens/entitlements" => get(list_entitlements_handler),
+    "/attachments/{id}/download" => get(download_attachment),
+    "/crashes" => get(list_groups),
+    "/crashes/metadata" => get(crash_list_metadata),
+    "/crashes/{id}" => get(get_group).delete(delete_group),
+    "/crashes/{id}/crashes" => get(list_group_crashes),
+    "/crashes/{id}/merge" => post(merge_groups),
+    "/crashes/{id}/notes" => post(add_note),
+    "/crashes/notes/{note_id}" => post(update_note).delete(delete_note),
+    "/crashes/{id}/status" => post(set_status),
+    "/crashes/by-crash/{crash_id}" => get(get_crash).delete(delete_crash),
+    "/products" => get(list_products).post(create_product),
+    "/products/{id}" => get(get_product).post(update_product).delete(delete_product),
+    "/products/{id}/email-settings" => get(get_product_email_settings).post(update_product_email_settings),
+    "/products/{id}/processor-settings" => get(get_product_processor_settings).post(update_product_processor_settings),
+    "/products/{id}/minidump-settings" => get(get_product_minidump_settings).post(update_product_minidump_settings),
+    "/products/{id}/validation-scripts" => get(list_validation_scripts).post(upload_validation_script),
+    "/products/{id}/validation-scripts/{sid}" => get(get_validation_script).delete(delete_validation_script),
+    "/products/{id}/product-token" => get(get_product_token).post(update_product_token),
+    "/products/{pid}/api-tokens" => get(list_api_tokens).post(create_api_token),
+    "/products/{pid}/api-tokens/{id}" => patch(update_api_token).delete(delete_api_token),
+    "/products/{pid}/members" => get(list_members),
+    "/products/{pid}/members/{uid}" => post(grant_access).delete(revoke_access),
+    "/products/{pid}/symbols" => get(list_symbols).post(upload_symbol),
+    "/products/{pid}/import-logs" => get(list_import_logs).post(retry_imports).delete(delete_imports),
+    "/symbols/{id}" => delete(delete_symbol),
+    "/users" => get(list_users).post(create_user),
+    "/users/{id}" => get(get_user).post(update_user).delete(delete_user),
+    "/users/{id}/admin" => post(set_admin),
+    "/users/{id}/memberships" => get(memberships_for),
+    "/users/find" => get(find_user),
+    "/me" => get(get_me),
+    "/settings/email" => get(get_app_email_settings).post(update_app_email_settings),
+}
+
+async fn verify_impersonator(
+    State(s): State<AppState>,
+    session: Session,
+    request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, String)> {
+    let impersonator = session
+        .get::<AuthenticatedUser>(crate::access::SESSION_KEY)
+        .await
+        .map_err(server_error)?
+        .and_then(|auth| auth.real_user);
+    if let Some(user) = impersonator {
+        let rows = run_value(
+            &s.repo.db,
+            "SELECT is_admin FROM ONLY type::record('users', $uid)",
+            vec![("uid", json!(repos::record_key(&user.id)))],
         )
-        .route(
-            "/products/{id}/processor-settings",
-            get(get_product_processor_settings).post(update_product_processor_settings),
-        )
-        .route(
-            "/products/{id}/minidump-settings",
-            get(get_product_minidump_settings).post(update_product_minidump_settings),
-        )
-        .route(
-            "/products/{id}/validation-scripts",
-            get(list_validation_scripts).post(upload_validation_script),
-        )
-        .route(
-            "/products/{id}/validation-scripts/{sid}",
-            get(get_validation_script).delete(delete_validation_script),
-        )
-        .route("/products/{id}/product-token", post(update_product_token))
-        .route("/products/{pid}/api-tokens", get(list_api_tokens).post(create_api_token))
-        .route(
-            "/products/{pid}/api-tokens/{id}",
-            patch(update_api_token).delete(delete_api_token),
-        )
-        .route("/products/{pid}/members", get(list_members))
-        .route("/products/{pid}/members/{uid}", post(grant_access).delete(revoke_access))
-        .route("/products/{pid}/symbols", get(list_symbols).post(upload_symbol))
-        .route(
-            "/products/{pid}/import-logs",
-            get(list_import_logs)
-                .post(retry_imports)
-                .delete(delete_imports),
-        )
-        .route("/symbols/{id}", delete(delete_symbol))
-        .route("/users", get(list_users).post(create_user))
-        .route("/users/{id}", get(get_user).post(update_user).delete(delete_user))
-        .route("/users/{id}/admin", post(set_admin))
-        .route("/users/{id}/memberships", get(memberships_for))
-        .route("/users/find", get(find_user))
-        .route("/me", get(get_me))
-        .route("/settings/email", get(get_app_email_settings).post(update_app_email_settings))
+        .await?;
+        if !rows.first().is_some_and(|row| row["is_admin"] == true) {
+            session.remove::<AuthenticatedUser>(crate::access::SESSION_KEY)
+                .await
+                .map_err(server_error)?;
+            return Err((StatusCode::FORBIDDEN, "impersonation is no longer authorized".into()));
+        }
+    }
+    Ok(next.run(request).await)
 }
 
 // --------------------------------------------------------------------
@@ -126,16 +135,12 @@ impl AppState {
             return self.anon_db().await;
         };
         let uid = repos::record_key(&active.id);
-        if let Some(cached) = self.auth_cache.get(&uid).await {
-            tracing::trace!(user_id = %uid, "db_auth: using cached connection");
-            return Ok(cached);
-        }
 
         let user_row = self
             .repo
             .db
             .query(
-                "SELECT username, is_admin, meta::id(id) AS uid \
+                "SELECT username, is_admin \
                  FROM ONLY type::record('users', $id)",
             )
             .bind(("id", uid.clone()))
@@ -156,9 +161,14 @@ impl AppState {
             .get("is_admin")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let user_id = row.get("uid").and_then(|v| v.as_str()).map(String::from);
+        // Check the persisted identity before reusing a handle. A renamed,
+        // demoted or deleted user must not retain the old DB claims.
+        let cache_key = format!("{uid}\0{username}\0{is_admin}");
+        if let Some(cached) = self.auth_cache.get(&cache_key).await {
+            return Ok(cached);
+        }
 
-        let jwt = match crate::jwt::make_jwt(username, user_id.as_deref(), is_admin, &self.settings)
+        let jwt = match crate::jwt::make_jwt(username, Some(&uid), is_admin, &self.settings)
         {
             Ok(jwt) => jwt,
             Err(_) => {
@@ -173,7 +183,7 @@ impl AppState {
             Ok(db) => {
                 let handle = Arc::new(db);
                 self.auth_cache
-                    .insert(uid.to_string(), Arc::clone(&handle))
+                    .insert(cache_key, Arc::clone(&handle))
                     .await;
                 Ok(handle)
             }
@@ -421,7 +431,7 @@ async fn run_value(
 const USER_PROJ: &str =
     "meta::id(id) AS id, username, email, name, avatar, is_admin AS isAdmin, created_at AS joinedAt";
 const PRODUCT_PROJ: &str =
-    "meta::id(id) AS id, name, slug, description, color, public, product_token AS productToken";
+    "meta::id(id) AS id, name, slug, description, color, public";
 const SYMBOL_PROJ: &str = "meta::id(id) AS id, meta::id(product_id) AS productId, \
     module_id AS name, version, arch, 'Breakpad' AS format, '' AS size, \
     build_id AS debugId, '' AS codeId, channel, commit, build_tag AS buildTag, \
@@ -439,7 +449,7 @@ const CRASH_SUMMARIES_SELECT: &str = "
         IF group_id != NONE THEN meta::id(group_id) ELSE NONE END AS groupId,
         meta::id(product_id) AS productId,
         report.{ title, topFrame, file, line, version, build, address, platform,
-                 os, at, user, commit, signal, exceptionTypeShort, similarity } AS r,
+                 os, at, commit, signal, exceptionTypeShort, similarity } AS r,
         (report.exceptionType ?? report.crash_info.type) AS exceptionType
     FROM crashes
 ";
@@ -452,7 +462,7 @@ const GROUP_CRASHES_SELECT: &str = "
         meta::id(id)             AS id,
         meta::id(group_id)       AS groupId,
         meta::id(product_id)     AS productId,
-        report.{ version, os, at, user, similarity, commit, signal, title, topFrame,
+        report.{ version, os, at, similarity, commit, signal, title, topFrame,
                  file, line, address, platform, build, exceptionTypeShort } AS r,
         (report.exceptionType ?? report.crash_info.type) AS exceptionType
     FROM crashes
@@ -720,7 +730,7 @@ async fn get_me(
     )
     .await?;
     rows.into_iter()
-        .next()
+        .find(Value::is_object)
         .map(Json)
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "not authenticated".into()))
 }
@@ -765,24 +775,31 @@ async fn get_user(
 #[derive(Deserialize)]
 struct FindUserQuery {
     q: String,
+    #[serde(rename = "productId")]
+    product_id: Option<String>,
 }
 
 async fn find_user(
     State(s): State<AppState>,
     session: Session,
+    headers: HeaderMap,
     Query(q): Query<FindUserQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::access::require_session(&session)
-        .await
-        .map_err(access_err)?;
+    if let Some(pid) = &q.product_id {
+        crate::access::require_product_maintainer(&session, &headers, &s.repo.db, pid)
+            .await
+            .map_err(access_err)?;
+    } else {
+        crate::access::require_admin(&session, &headers, &s.repo.db)
+            .await
+            .map_err(access_err)?;
+    }
     let name = q.q.trim().to_lowercase();
     let rows = run_value(
         &s.repo.db,
-        &format!(
-            "SELECT {USER_PROJ} FROM users \
+        "SELECT meta::id(id) AS id FROM users \
              WHERE string::lowercase(username) = $q OR string::lowercase(email) = $q \
-             LIMIT 1"
-        ),
+             LIMIT 1",
         vec![("q", Value::String(name.clone()))],
     )
     .await?;
@@ -1108,7 +1125,7 @@ async fn create_product(
             name: $name, slug: $slug, description: $description,
             color: '#6b7280', public: false, accepting_crashes: true,
             product_token: $product_token, metadata: {{}}
-        }} RETURN {PRODUCT_PROJ}"
+        }} RETURN {PRODUCT_PROJ}, product_token AS productToken"
         ),
         vec![
             ("id", Value::String(slug.clone())),
@@ -1519,6 +1536,28 @@ struct UpdateProductTokenBody {
     product_token: Option<String>,
 }
 
+async fn get_product_token(
+    State(s): State<AppState>,
+    session: Session,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<([(header::HeaderName, &'static str); 1], Json<Value>), (StatusCode, String)> {
+    crate::access::require_product_maintainer(&session, &headers, &s.repo.db, &id)
+        .await
+        .map_err(access_err)?;
+    let db = s.user_db(&session).await?;
+    let rows = run_value(
+        &db,
+        "SELECT product_token AS productToken FROM ONLY type::record('products', $id)",
+        vec![("id", json!(id))],
+    )
+    .await?;
+    rows.into_iter()
+        .find(Value::is_object)
+        .map(|row| ([(header::CACHE_CONTROL, "private, no-store")], Json(row)))
+        .ok_or_else(|| not_found(&id))
+}
+
 async fn update_product_token(
     State(s): State<AppState>,
     session: Session,
@@ -1539,7 +1578,7 @@ async fn update_product_token(
 
     let rows = run_value(
         &db,
-        &format!("UPDATE type::record('products', $id) SET product_token = $new_token RETURN {PRODUCT_PROJ}"),
+        &format!("UPDATE type::record('products', $id) SET product_token = $new_token RETURN {PRODUCT_PROJ}, product_token AS productToken"),
         vec![("id", Value::String(id.clone())), ("new_token", Value::String(token))],
     )
     .await?;
@@ -2258,9 +2297,17 @@ async fn get_crash(
     Query(q): Query<CrashDetailQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let db = s.user_db(&session).await?;
+    // Public readers get the same diagnostic summary as the crash lists.
+    // The full processed report can contain reporter details and machine state.
     let crashes = run_value(
         &db,
-        "SELECT id, product_id, group_id, created_at, report FROM ONLY type::record('crashes', $cid)",
+        "SELECT id, product_id, group_id, created_at,
+            (report.exceptionType ?? report.crash_info.type) AS exception_type,
+            IF fn::auth::has_product_role(product_id, 'readonly') THEN report
+            ELSE report.{ title, topFrame, file, line, version, build, address, platform,
+                          os, at, commit, signal, exceptionType, exceptionTypeShort, similarity }
+            END AS report
+         FROM ONLY type::record('crashes', $cid)",
         vec![("cid", Value::String(crash_id.clone()))],
     )
     .await?;
@@ -2295,6 +2342,9 @@ async fn get_crash(
     let mut crash_value = hydrate_crash(&row, attachments, user_text);
     if let Some(obj) = crash_value.as_object_mut() {
         obj.insert("annotations".into(), Value::Object(annotations));
+        if let Some(exception) = row.get("exception_type").and_then(Value::as_str) {
+            obj.insert("exceptionType".into(), json!(exception));
+        }
     }
 
     let Some(mut group) = group else {
@@ -2862,7 +2912,6 @@ async fn set_status(
 #[derive(Deserialize)]
 struct AddNoteBody {
     body: String,
-    author: String,
 }
 
 async fn add_note(
@@ -2871,13 +2920,14 @@ async fn add_note(
     Path(id): Path<String>,
     Json(payload): Json<AddNoteBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::access::require_session(&session)
+    let user = crate::access::require_session(&session)
         .await
         .map_err(access_err)?;
     let product_id = product_id_for_crash_group(&s.repo.db, &id).await?;
     crate::access::require_session_product_role(&session, &s.repo.db, &product_id, "readwrite")
         .await
         .map_err(access_err)?;
+    let author = user.active().name.clone();
     let db = s.user_db(&session).await?;
     let prod_rows = run_value(
         &db,
@@ -2905,7 +2955,7 @@ async fn add_note(
          }",
         vec![
             ("body", Value::String(payload.body.clone())),
-            ("author", Value::String(payload.author.clone())),
+            ("author", Value::String(author.clone())),
             ("gid", Value::String(id)),
             ("pid", Value::String(pid)),
             ("at", Value::String(now.clone())),
@@ -2914,7 +2964,7 @@ async fn add_note(
     .await?;
 
     Ok(Json(json!({
-        "author": payload.author,
+        "author": author,
         "body": payload.body,
         "at": now,
     })))
@@ -3705,9 +3755,13 @@ async fn delete_api_token(
         .await
         .map_err(access_err)?;
     let db = s.user_db(&session).await?;
-    let _ = pid;
-    run_value(&db, "DELETE type::record('api_tokens', $id)", vec![("id", Value::String(id))])
-        .await?;
+    run_value(
+        &db,
+        "DELETE api_tokens WHERE id = type::record('api_tokens', $id)
+          AND product_id = type::record('products', $pid)",
+        vec![("id", json!(id)), ("pid", json!(pid))],
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3808,8 +3862,8 @@ async fn create_admin_api_token(
             description: $description,
             token_id: type::uuid($token_id),
             token_hash: $token_hash,
-            product_id: IF $pid != NONE THEN type::record('products', $pid) ELSE NONE END,
-            user_id: IF $uid != NONE THEN type::record('users', $uid) ELSE NONE END,
+            product_id: IF $pid != NULL AND $pid != NONE THEN type::record('products', $pid) ELSE NONE END,
+            user_id: IF $uid != NULL AND $uid != NONE THEN type::record('users', $uid) ELSE NONE END,
             entitlements: $entitlements,
             expires_at: NONE,
             is_active: true,
@@ -3873,8 +3927,8 @@ async fn update_admin_api_token(
             description = $description, \
             is_active = $is_active, \
             entitlements = $entitlements, \
-            product_id = IF $pid != NONE THEN type::record('products', $pid) ELSE NONE END, \
-            user_id = IF $uid != NONE THEN type::record('users', $uid) ELSE NONE END, \
+            product_id = IF $pid != NULL AND $pid != NONE THEN type::record('products', $pid) ELSE NONE END, \
+            user_id = IF $uid != NULL AND $uid != NONE THEN type::record('users', $uid) ELSE NONE END, \
             updated_at = time::now()",
         vec![
             ("id", Value::String(id)),

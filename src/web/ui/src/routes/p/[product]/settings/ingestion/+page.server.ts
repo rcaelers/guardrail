@@ -4,10 +4,13 @@ import { error, fail } from '@sveltejs/kit';
 import { GUARDRAIL_INGESTION_URL } from '$app/env/private';
 import { requireProductAccess } from '#lib/server/product-access.js';
 
-export const load: PageServerLoad = async ({ parent, url }) => {
+export const load: PageServerLoad = async ({ parent, url, request, setHeaders }) => {
   const { product } = await parent();
+  const adapter = createAdapter(request.headers.get('cookie') ?? '');
+  const { productToken } = await adapter.getProductToken(product.id);
+  setHeaders({ 'cache-control': 'private, no-store' });
   return {
-    productToken: product.productToken ?? null,
+    productToken,
     ingestionUrl: GUARDRAIL_INGESTION_URL || url.origin
   };
 };

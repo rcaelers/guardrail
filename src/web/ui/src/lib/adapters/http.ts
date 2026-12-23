@@ -216,6 +216,10 @@ export function httpAdapter(baseUrl: string, cookieHeader: string = ''): Guardra
       const r = await jpost(`/products/${encodeURIComponent(id)}/product-token`, { product_token: token ?? null });
       return json<Product>(r, 'updateProductToken');
     },
+    async getProductToken(id) {
+      const r = await req(`/products/${encodeURIComponent(id)}/product-token`);
+      return json<{ productToken: string }>(r, 'getProductToken');
+    },
     async getProcessorSettings(id) {
       const r = await req(`/products/${encodeURIComponent(id)}/processor-settings`);
       return json<ProcessorSettings>(r, 'getProcessorSettings');
@@ -254,10 +258,10 @@ export function httpAdapter(baseUrl: string, cookieHeader: string = ''): Guardra
       const r = await req('/users');
       return json<User[]>(r, 'listUsers');
     },
-    async findUser(q) {
-      const r = await req(`/users/find?q=${encodeURIComponent(q)}`);
+    async findUser(q, productId) {
+      const r = await req(`/users/find?${qs({ q, productId })}`);
       if (r.status === 404) return null;
-      return json<User>(r, 'findUser');
+      return json<Pick<User, 'id'>>(r, 'findUser');
     },
     async createUser(spec) {
       const r = await jpost('/users', spec);

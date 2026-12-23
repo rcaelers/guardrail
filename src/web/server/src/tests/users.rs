@@ -233,25 +233,24 @@ async fn test_get_me() {
     .await;
 }
 
-// API calls:
-// | Method | Route                 |
-// | ------ | --------------------- |
-// | GET    | /users/find?q={query} |
-// Cases:
-// | Auth context  | Expected |
-// | ------------- | -------- |
-// | no_session    | 403      |
-// | admin         | not 403  |
-// | non_admin     | not 403  |
-// | imp_admin     | not 403  |
-// | imp_non_admin | not 403  |
 #[tokio::test]
-async fn test_find_user_requires_session() {
+async fn test_find_user_requires_product_maintainer_or_admin() {
     let app = TestApp::new().await;
     let f = Fixture::setup(&app).await;
-    // Searching for "fx_admin" (name set by create_test_user).
-    // Exact result varies; auth layer must pass for sessions, block for no_session.
-    assert_session_only_not_forbidden(&app, &f, "GET", "/users/find?q=fx_admin", None).await;
+    let path = "/users/find?q=fx_admin";
+    for session in [None, Some(f.non_admin.as_str()), Some(f.imp_non_admin.as_str())] {
+        assert_eq!(app.call("GET", path, None, session).await, StatusCode::FORBIDDEN);
+    }
+    let readonly_path = format!("{path}&productId={}", f.products[0].id);
+    assert_eq!(
+        app.call("GET", &readonly_path, None, Some(&f.non_admin)).await,
+        StatusCode::FORBIDDEN
+    );
+    let maintainer_path = format!("{path}&productId={}", f.products[2].id);
+    let (status, row) = app.call_json("GET", &maintainer_path, None, Some(&f.non_admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row, json!({ "id": f.admin_id }));
+    assert_eq!(app.call("GET", path, None, Some(&f.admin)).await, StatusCode::OK);
 }
 
 // API calls:

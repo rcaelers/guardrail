@@ -198,7 +198,7 @@ impl TestApp {
             .merge(home::router())
             .merge(auth::router())
             .merge(impersonation::router())
-            .merge(db_api::router())
+            .merge(db_api::router(&state))
             .merge(invite::api_router())
             .merge(invite::router())
             .route("/test/login", post(test_login_handler))

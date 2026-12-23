@@ -1,0 +1,41 @@
+id = "20261223095407__scope_web_access"
+name = "scope_web_access"
+source_schema_hash = "7cb1ce423eb9f6bc15506bad5931ea6878d815075757152dd243f0e16c4f76c1"
+target_schema_hash = "3d8d7faa057e26f2a8a52140b00eda1dc8a154ca01f8293892756ff61d707eca"
+compatibility = "phased"
+renames = []
+
+[[steps]]
+id = "apply_expand_schema"
+phase = "start"
+kind = "apply_files"
+
+[[steps.files]]
+path = "schema/guardrail.surql"
+hash = "a19a5c18ef80fce17f4c7503d4835e5b4072eab51c6ab90eb0dd8a91525d35db"
+
+[[steps]]
+id = "rollback_modified_schema"
+phase = "rollback"
+kind = "restore_definitions"
+
+[[steps.entities]]
+kind = "field"
+scope = "products"
+name = "product_token"
+
+[[steps.entities]]
+kind = "function"
+name = "fn::auth::is_admin"
+
+[[steps.entities]]
+kind = "function"
+name = "fn::auth::user_id"
+
+[[steps.entities]]
+kind = "function"
+name = "fn::auth::username"
+
+[[steps.entities]]
+kind = "table"
+name = "users"

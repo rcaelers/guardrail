@@ -72,6 +72,7 @@ pub async fn require_session(session: &Session) -> AppResult<AuthenticatedUser> 
         .get::<AuthenticatedUser>(SESSION_KEY)
         .await
         .map_err(AppError::internal)?
+        .filter(AuthenticatedUser::is_authenticated)
         .ok_or_else(|| {
             debug!("require_session: no authenticated session");
             AppError::forbidden()
@@ -288,20 +289,9 @@ async fn require_current_session_user(
     session: &Session,
     db: &Surreal<Any>,
 ) -> AppResult<AuthenticatedUser> {
-    let session_auth = session
-        .get::<AuthenticatedUser>(SESSION_KEY)
-        .await
-        .map_err(AppError::internal)?
-        .ok_or_else(AppError::forbidden)?;
-
-    let active_id = session_auth
-        .user
-        .as_ref()
-        .ok_or_else(AppError::forbidden)?
-        .id
-        .clone();
-
-    let user = fetch_user(db, &active_id)
+    let session_auth = require_session(session).await?;
+    let active_id = &session_auth.active().id;
+    let user = fetch_user(db, active_id)
         .await?
         .ok_or_else(|| {
             warn!(user_id = %active_id, "session user no longer exists in database");
