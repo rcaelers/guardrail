@@ -737,6 +737,7 @@ async fn public_rest_parameters_cannot_expand_data_visibility() {
     let list_options = [
         "",
         "&details=false",
+        "&details=false&version=1.2.3",
         "&details=false&previews=true&sort=recent&limit=1&offset=0",
         "&details=true&sort=version&hasUserText=true&version=1.2.3",
         "&sort=similarity&search=fixture&status=new&limit=100",

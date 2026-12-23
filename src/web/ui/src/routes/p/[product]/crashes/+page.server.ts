@@ -25,10 +25,9 @@ export const load: PageServerLoad = async ({ url, parent, request }) => {
   const limit = [10, 25, 50, 100].includes(limitRaw) ? limitRaw : 25;
   const offset = (page - 1) * limit;
 
-  // The common views can render from group rows. The browser requests
-  // the selected report and the trends independently of this load.
+  // Count/recent views use group rows and the version index. Trends and
+  // report bodies load separately, including when a version is selected.
   const deferListDetails =
-    version === 'all' &&
     !userText &&
     search.trim() === '' &&
     (sort === 'count' || sort === 'recent');

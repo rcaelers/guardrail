@@ -587,6 +587,7 @@ mod tests {
             storage,
             retry_request_queue: Arc::new(crate::retry_queue::NoopImportRetryRequestQueue),
             auth_cache: AuthCache::default(),
+            activity_cache: Default::default(),
         }
     }
 

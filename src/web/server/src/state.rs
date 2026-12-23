@@ -19,4 +19,5 @@ pub struct AppState {
     pub(crate) storage: Arc<dyn ObjectStore>,
     pub(crate) retry_request_queue: Arc<dyn ImportRetryRequestQueue>,
     pub(crate) auth_cache: AuthCache,
+    pub(crate) activity_cache: crate::crash_activity::ActivityCache,
 }

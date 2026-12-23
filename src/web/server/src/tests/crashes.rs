@@ -462,6 +462,15 @@ async fn test_crash_page_requests_bound_the_work_for_large_groups() {
     assert_eq!(metadata["versions"], json!(["1.2.3"]));
     assert_eq!(metadata["trends"][&gid][13], 132);
     assert!(metadata.get("groups").is_none());
+    let fast = format!("/crashes?productId={pid}&details=false&version=1.2.3&limit=1");
+    let (status, filtered) = app.call_json("GET", &fast, None, Some(&f.non_admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let selected = &filtered["groups"][0];
+    assert_eq!(selected["latestMatchingCrashId"], cid);
+    assert_eq!(selected["matchingCount"], 132);
+    assert!(selected.get("crashes").is_none());
+    assert!(selected.get("trend").is_none());
+
     let (status, anonymous) = app.call_json("GET", &metadata_url, None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(anonymous["versions"], json!([]));
@@ -1625,6 +1634,24 @@ async fn test_list_groups_version_filter_spans_group_members() {
     assert_eq!(group["count"].as_u64(), Some(2));
     assert_eq!(group["matchingCount"].as_u64(), Some(1));
 
+    // The compact path must filter before pagination and select the newest
+    // matching crash, even if the group has a more recent, unrelated release.
+    let fast = format!("/crashes?productId={pid}&version=1.0.0&details=false&sort=recent&limit=1");
+    let (status, filtered) = app.call_json("GET", &fast, None, Some(&f.admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered["total"], 1);
+    let row = &filtered["groups"][0];
+    assert_eq!(row["id"], mixed);
+    assert_eq!(row["count"], 2);
+    assert_eq!(row["matchingCount"], 1);
+    assert_eq!(row["latestMatchingCrashId"], old_crash);
+    for suffix in ["&offset=1", "&status=resolved"] {
+        let (_, empty) = app
+            .call_json("GET", &format!("{fast}{suffix}"), None, Some(&f.admin))
+            .await;
+        assert_eq!(empty["groups"], json!([]));
+    }
+
     // The version dropdown still offers every version in the product.
     let versions: Vec<&str> = body["versions"]
         .as_array()
@@ -2082,5 +2109,58 @@ async fn deleting_crashes_refreshes_the_surviving_group() {
                 .starts_with("2026-03-02")
         );
         assert!(body["lastSeen"].as_str().unwrap().starts_with(last));
+    }
+}
+
+#[tokio::test]
+async fn version_filter_refreshes_on_import_and_access_revocation() {
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[0].id;
+    let gid = create_test_crash_group(&app.db, pid).await;
+    create_test_crash_in_group(&app.db, pid, &gid).await;
+    let metadata = format!("/crashes/metadata?productId={pid}&groups={gid}");
+    let fast = format!("/crashes?productId={pid}&details=false&version=1.11.6");
+    let session = Some(f.non_admin.as_str());
+    let (_, before) = app.call_json("GET", &metadata, None, session).await;
+    assert_eq!(before["versions"], json!(["1.2.3"]));
+    let (_, empty) = app.call_json("GET", &fast, None, session).await;
+    assert_eq!(empty["total"], 0);
+
+    let cid = create_test_crash_in_group(&app.db, pid, &gid).await;
+    app.db
+        .query(
+            "UPDATE type::record('crashes', $cid) SET report.version = '1.11.6';
+         UPDATE type::record('crash_groups', $gid) SET count = 2, last_seen = time::now()",
+        )
+        .bind(("cid", cid.clone()))
+        .bind(("gid", gid.clone()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let (_, filtered) = app.call_json("GET", &fast, None, session).await;
+    assert_eq!(filtered["groups"][0]["latestMatchingCrashId"], cid);
+    assert_eq!(filtered["groups"][0]["matchingCount"], 1);
+
+    app.db
+        .query(
+            "DELETE user_access WHERE user_id = type::record('users', $uid)
+          AND product_id = type::record('products', $pid)",
+        )
+        .bind(("uid", f.non_admin_id.clone()))
+        .bind(("pid", pid.clone()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    for cookie in [session, None] {
+        let (status, filtered) = app.call_json("GET", &fast, None, cookie).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(filtered["groups"], json!([]));
+        assert_eq!(filtered["total"], 0);
+        let (_, hidden) = app.call_json("GET", &metadata, None, cookie).await;
+        assert_eq!(hidden["versions"], json!([]));
+        assert_eq!(hidden["trends"][&gid], json!(vec![0; 14]));
     }
 }

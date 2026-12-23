@@ -159,6 +159,8 @@ export interface CrashGroupSummary {
    * lists. Equals `count` when nothing is filtering the members.
    */
   matchingCount?: number;
+  /** Newest matching event on a version-filtered list without inline previews. */
+  latestMatchingCrashId?: string;
 }
 
 // ------------------------------------------------------------------

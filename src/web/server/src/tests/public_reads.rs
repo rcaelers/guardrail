@@ -549,7 +549,14 @@ pub fn fuzz_public_reads(route: u8, actor: u8, parameters: Option<(u8, u8, u8)>)
                 if flags & 8 != 0 {
                     path.push_str("&hasUserText=true");
                 }
-                if flags & 16 != 0 {
+                if flags & 32 != 0 {
+                    let version = if actor == sessions.len() {
+                        MEMBER_VERSION
+                    } else {
+                        PUBLIC_VERSION
+                    };
+                    path.push_str(&format!("&version={version}&details=false"));
+                } else if flags & 16 != 0 {
                     path.push_str("&details=false&previews=true");
                 }
             } else if path.ends_with("/crashes") {

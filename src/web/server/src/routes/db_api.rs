@@ -37,6 +37,7 @@ use surrealdb::types::RecordId;
 use tower_sessions::Session;
 
 use crate::AppState;
+use crate::crash_activity::{Activity, VersionMatch};
 
 const ANON_CACHE_KEY: &str = "__anon__";
 
@@ -510,8 +511,11 @@ fn extract_short_id(s: &str) -> String {
         .to_string()
 }
 
-fn trend_bucket(created_at: &Value, now: OffsetDateTime) -> Option<usize> {
-    let ts = OffsetDateTime::parse(created_at.as_str()?, &Rfc3339).ok()?;
+fn crash_time(created_at: &Value) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(created_at.as_str()?, &Rfc3339).ok()
+}
+
+fn trend_bucket(ts: OffsetDateTime, now: OffsetDateTime) -> Option<usize> {
     let days_ago = (now - ts).whole_days();
     (0..28).contains(&days_ago).then(|| (13 - days_ago / 2) as usize)
 }
@@ -1761,43 +1765,76 @@ struct CrashListMetadataQuery {
     groups: String,
 }
 
+async fn product_groups(
+    db: &Surreal<Any>,
+    product: &str,
+) -> Result<Vec<Value>, (StatusCode, String)> {
+    let sql = format!(
+        "SELECT {GROUP_PROJ} FROM crash_groups
+         WHERE product_id = type::record('products', $pid)
+         ORDER BY count DESC, id ASC"
+    );
+    run_value(db, &sql, vec![("pid", json!(product))]).await
+}
+
+async fn load_activity(db: &Surreal<Any>, product: &str) -> Result<Activity, (StatusCode, String)> {
+    let rows = run_value(
+        db,
+        "SELECT report.version AS version, created_at, group_id, id
+         FROM crashes WHERE product_id = type::record('products', $pid)",
+        vec![("pid", json!(product))],
+    )
+    .await?;
+    let now = OffsetDateTime::now_utc();
+    let mut activity = Activity::default();
+    for row in rows {
+        let version = row["version"].as_str().filter(|v| !v.is_empty());
+        if let Some(version) = version {
+            activity.versions.insert(version.to_owned());
+        }
+        let Some(gid) = row["group_id"].as_str() else {
+            continue;
+        };
+        let group = activity.groups.entry(extract_short_id(gid)).or_default();
+        group.count += 1;
+        let Some(at) = crash_time(&row["created_at"]) else {
+            continue;
+        };
+        if let Some(bucket) = trend_bucket(at, now) {
+            group.trend[bucket] += 1;
+        }
+        if let (Some(version), Some(id)) = (version, row["id"].as_str()) {
+            VersionMatch::record(group, version, extract_short_id(id), at);
+        }
+    }
+    Ok(activity)
+}
+
 async fn crash_list_metadata(
     State(s): State<AppState>,
     session: Session,
     Query(q): Query<CrashListMetadataQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let db = s.user_db(&session).await?;
-    let mut trends: HashMap<_, _> = q.groups
+    let groups = product_groups(&db, &q.product_id).await?;
+    let activity = s
+        .activity_cache
+        .get_or_load(
+            &db,
+            &q.product_id,
+            &groups,
+            load_activity(&db, &q.product_id),
+        )
+        .await?;
+    let trends: HashMap<_, _> = q
+        .groups
         .split(',')
         .filter(|id| !id.is_empty())
         .take(100)
-        .map(|id| (id, [0u64; 14]))
+        .map(|id| (id, activity.groups.get(id).map_or([0; 14], |g| g.trend)))
         .collect();
-    // Both columns use the same product scan. The response needs no report
-    // summaries, attachment metadata or object-storage requests.
-    let rows = run_value(
-        &db,
-        "SELECT report.version AS version, created_at, group_id
-         FROM crashes WHERE product_id = type::record('products', $pid)",
-        vec![("pid", json!(q.product_id))],
-    )
-    .await?;
-    let now = OffsetDateTime::now_utc();
-    let mut versions = std::collections::BTreeSet::new();
-    for row in &rows {
-        if let Some(version) = row["version"].as_str().filter(|v| !v.is_empty()) {
-            versions.insert(version);
-        }
-        if let Some(group) = row["group_id"].as_str()
-            && let Some(buckets) = trends.get_mut(extract_short_id(group).as_str())
-            && let Some(bucket) = trend_bucket(&row["created_at"], now)
-        {
-            buckets[bucket] += 1;
-        }
-    }
-
     Ok(Json(json!({
-        "versions": versions.into_iter().rev().collect::<Vec<_>>(),
+        "versions": activity.versions.iter().rev().collect::<Vec<_>>(),
         "trends": trends,
     })))
 }
@@ -1823,27 +1860,49 @@ struct ListGroupsQuery {
 
 fn can_list_groups_without_details(q: &ListGroupsQuery) -> bool {
     q.details == Some(false)
-        && q.version
-            .as_deref()
-            .is_none_or(|version| version.is_empty() || version == "all")
+        && (q.previews != Some(true)
+            || q.version
+                .as_deref()
+                .is_none_or(|v| v.is_empty() || v == "all"))
         && !q.has_user_text.unwrap_or(false)
         && q.search
             .as_deref()
             .is_none_or(|search| search.trim().is_empty())
-        && matches!(q.sort.as_deref(), None | Some("") | Some("count") | Some("recent"))
+        && matches!(
+            q.sort.as_deref(),
+            None | Some("") | Some("count") | Some("recent")
+        )
 }
 
 async fn list_groups_without_details(
-    db: &Surreal<Any>,
+    state: &AppState,
+    db: &Arc<Surreal<Any>>,
     q: &ListGroupsQuery,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let sql = format!(
-        "SELECT {GROUP_PROJ} FROM crash_groups
-        WHERE product_id = type::record('products', $pid)
-        ORDER BY count DESC, id ASC"
-    );
-    let mut groups =
-        run_value(db, &sql, vec![("pid", Value::String(q.product_id.clone()))]).await?;
+    let mut groups = product_groups(db, &q.product_id).await?;
+    if let Some(version) = q
+        .version
+        .as_deref()
+        .filter(|v| !v.is_empty() && *v != "all")
+    {
+        let activity = state
+            .activity_cache
+            .get_or_load(db, &q.product_id, &groups, load_activity(db, &q.product_id))
+            .await?;
+        groups.retain_mut(|group| {
+            let id = extract_short_id(group["id"].as_str().unwrap_or_default());
+            let Some(stats) = activity.groups.get(&id) else {
+                return false;
+            };
+            let Some(matching) = stats.versions.get(version) else {
+                return false;
+            };
+            group["count"] = json!(stats.count);
+            group["matchingCount"] = json!(matching.count);
+            group["latestMatchingCrashId"] = json!(matching.latest_id);
+            true
+        });
+    }
 
     if let Some(status) = q
         .status
@@ -1927,13 +1986,8 @@ async fn list_groups(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let db = s.user_db(&session).await?;
     if can_list_groups_without_details(&q) {
-        return list_groups_without_details(&db, &q).await;
+        return list_groups_without_details(&s, &db, &q).await;
     }
-    let base_sql = format!(
-        "SELECT {GROUP_PROJ} FROM crash_groups
-        WHERE product_id = type::record('products', $pid)
-        ORDER BY count DESC, id ASC"
-    );
     // Projects the same per-crash fields as compose_group's member list, so the
     // rows double as the expanded-row preview (`crashes`) on each group — the
     // UI expands a group without a round trip.
@@ -1943,7 +1997,7 @@ async fn list_groups(
         ORDER BY created_at DESC, id ASC"
     );
     let (base_res, reps_res, user_text_res) = tokio::join!(
-        run_value(&db, &base_sql, vec![("pid", Value::String(q.product_id.clone()))]),
+        product_groups(&db, &q.product_id),
         run_value(&db, &reps_sql, vec![("pid", Value::String(q.product_id.clone()))]),
         user_text_crash_ids(
             &db,
@@ -2026,7 +2080,7 @@ async fn list_groups(
         }
 
         // 30D trend: 14 two-day buckets; bucket 0 = oldest, 13 = most recent
-        if let Some(bucket) = trend_bucket(&r["created_at"], now) {
+        if let Some(bucket) = crash_time(&r["created_at"]).and_then(|at| trend_bucket(at, now)) {
             trends.entry(gid.clone()).or_insert([0u64; 14])[bucket] += 1;
         }
 

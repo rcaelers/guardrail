@@ -258,6 +258,7 @@ impl TestApp {
             storage,
             retry_request_queue: import_retries.clone(),
             auth_cache: AuthCache::default(),
+            activity_cache: Default::default(),
         };
         let session_store = MemoryStore::default();
         let session_layer = SessionManagerLayer::new(session_store)

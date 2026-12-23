@@ -1,6 +1,7 @@
 pub(crate) mod access;
 pub(crate) mod auth_cache;
 pub(crate) mod auth_user;
+mod crash_activity;
 pub(crate) mod error;
 pub(crate) mod identity_http;
 pub(crate) mod jwt;

@@ -15,7 +15,7 @@
 
   let { data }: { data: PageData } = $props();
 
-  let enrichment = $state.raw<{ source: ListResult; result: CrashListMetadata } | null>(null);
+  let enrichment = $state.raw<{ source: ListResult; productId: string; result: CrashListMetadata } | null>(null);
   let listDetailsFailed = $state(false);
   const list = $derived.by(() => {
     if (enrichment?.source !== data.list) return data.list;
@@ -25,6 +25,15 @@
       versions,
       groups: data.list.groups.map((group) => ({ ...group, trend: trends[group.id] }))
     };
+  });
+
+  // Keep the current product’s menu stable while the next page loads trends.
+  const versions = $derived.by(() => {
+    const options = data.deferListDetails && enrichment?.productId === data.product.id
+      ? enrichment.result.versions
+      : data.list.versions;
+    const selected = data.filters.version;
+    return selected !== 'all' && !options.includes(selected) ? [selected, ...options] : options;
   });
 
   const readOnly = $derived(data.role === 'readonly' && !data.user?.isAdmin);
@@ -129,15 +138,16 @@
     if (!browser || !data.deferListDetails) return;
 
     const controller = new AbortController();
+    const productId = data.product.id;
     const params = new URLSearchParams({ groups: source.groups.map((group) => group.id).join(',') });
 
-    void fetchQuietly(`/p/${encodeURIComponent(data.product.id)}/crashes/details?${params}`, {
+    void fetchQuietly(`/p/${encodeURIComponent(productId)}/crashes/details?${params}`, {
       signal: controller.signal,
       priority: 'low'
     }).then(async (response) => {
       if (!response.ok) throw new Error(`Crash list metadata failed (${response.status})`);
       const result = await response.json() as CrashListMetadata;
-      if (!controller.signal.aborted) enrichment = { source, result };
+      if (!controller.signal.aborted) enrichment = { source, productId, result };
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       console.error('Unable to load crash list metadata', cause);
@@ -177,7 +187,9 @@
     }
 
     try {
-      crashId ??= summary?.id;
+      // A filtered list already identifies the newest matching occurrence.
+      // No need to wait for the expanded row before requesting its report.
+      crashId ??= summary?.id ?? group?.latestMatchingCrashId;
       if (!crashId && groupId) {
         const { crashes } = await fetchEvents(groupId, {
           limit: 5, preview: true, signal: controller.signal
@@ -259,6 +271,10 @@
   function selectGroup(groupId: string) {
     pane.open = true;
     if (!expanded.has(groupId)) toggleExpanded(groupId);
+    const group = list.groups.find((row) => row.id === groupId);
+    if (group?.latestMatchingCrashId && !crashesFor(group).length) {
+      void loadAllCrashes(groupId, 5);
+    }
     if (activeGroup?.id === groupId && currentPick?.status === 'loading') return;
     void showCrash({ groupId });
   }
@@ -441,7 +457,7 @@
       <Select
         label="Version"
         value={data.filters.version}
-        options={[['all', 'All'], ...list.versions.map((v): [string, string] => [v, v])]}
+        options={[['all', 'All'], ...versions.map((v): [string, string] => [v, v])]}
         onChange={(v) => updateParam('version', v, true)}
       />
       <Select

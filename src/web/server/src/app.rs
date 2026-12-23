@@ -197,6 +197,7 @@ impl GuardrailWebApp {
             storage,
             retry_request_queue,
             auth_cache: AuthCache::default(),
+            activity_cache: Default::default(),
         };
 
         Self { state }

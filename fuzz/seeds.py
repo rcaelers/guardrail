@@ -13,7 +13,7 @@ def seeds():
         for route in range(45):
             yield case(0, route, actor, public=True)
         for route in (4, 8, 20, 22) if actor != 3 else (3, 6, 12, 14):
-            for flags in (1, 2, 4, 8, 16):
+            for flags in (1, 2, 4, 8, 16, 32):
                 yield case(0, route, actor, public=True, alternate=flags)
     for group in range(5):
         for route in range(18 if group == 0 else 40):
