@@ -46,6 +46,12 @@ surrealkit rollout plan --name describe_the_change
 Commit the new manifest, any SQL directory it creates under
 `database/rollouts/`, and the corresponding changes in `database/snapshots/`.
 
+## Web server tests and coverage
+
+Run `python3 -B fuzz/web_coverage.py` to measure the regular Rust tests and
+authorization fuzz corpus independently against the production web server.
+See [coverage setup and CI thresholds](fuzz/README.md).
+
 ## Rust Builds
 
 Day-to-day development uses Cargo's default debug profile:

@@ -1,0 +1,75 @@
+name: Web coverage
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: '2'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  coverage:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -B -m unittest discover -s fuzz -p 'test_*.py'
+      - run: |
+          sudo apt-get install -y mold
+          rustup toolchain install nightly --profile minimal --component llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web-coverage
+      - name: Measure regular tests and fuzz replay independently
+        env:
+          CARGO_TARGET_DIR: target
+        run: python3 -B fuzz/web_coverage.py --jobs 2
+      - name: Publish coverage summary
+        if: always() && hashFiles('target/web-coverage/reports/summary.md') != ''
+        run: cat target/web-coverage/reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-coverage
+          path: target/web-coverage/reports/
+          if-no-files-found: ignore
+
+  nightly-fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get install -y mold
+          rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web-fuzz
+      - run: cargo +nightly install --locked cargo-fuzz --version 0.13.2
+      - name: Exercise local authorization fixtures for 20 minutes
+        env:
+          RUSTFLAGS: -Znext-solver=no -Clink-arg=-fuse-ld=mold
+        run: |
+          python3 fuzz/seeds.py --campaign fuzz/corpus/rest_authorization
+          cargo +nightly fuzz run rest_authorization --dev --no-cfg-fuzzing \
+            --sanitizer none --features rest-authorization --target-dir target \
+            -- -max_total_time=1200 -max_len=16 -len_control=0 -timeout=120
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-fuzz-inputs
+          path: |
+            fuzz/corpus/rest_authorization/
+            fuzz/artifacts/rest_authorization/
+          retention-days: 7
