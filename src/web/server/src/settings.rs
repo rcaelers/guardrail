@@ -122,7 +122,7 @@ impl Settings {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "rest-fuzz"))]
 impl Settings {
     pub fn test_default() -> Self {
         let mut s = Self::default();

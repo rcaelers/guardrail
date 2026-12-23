@@ -1,4 +1,8 @@
 target
+*.profraw
+fuzz/artifacts
+fuzz/corpus
+fuzz/coverage
 node_modules
 dev
 src/web/ui/.svelte-kit

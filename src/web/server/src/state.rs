@@ -13,7 +13,7 @@ use crate::settings::Settings;
 pub struct AppState {
     pub(crate) repo: Arc<Repo>,
     pub(crate) settings: Arc<Settings>,
-    pub(crate) http_client: reqwest::Client,
+    pub(crate) http_client: crate::identity_http::IdentityHttp,
     pub(crate) provisioner: Option<Arc<dyn IdentityProvisioner>>,
     pub(crate) email_sender: Option<Arc<dyn EmailSender>>,
     pub(crate) storage: Arc<dyn ObjectStore>,

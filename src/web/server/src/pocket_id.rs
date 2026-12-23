@@ -22,7 +22,7 @@ pub struct PocketIdProvisioner {
     /// calls PocketID's one-time-access-token API directly (same-origin), bypassing the
     /// PocketID login UI entirely.
     pub auto_login_url: Option<Url>,
-    pub client: reqwest::Client,
+    pub client: crate::identity_http::IdentityHttp,
 }
 
 // --- Pocket ID request / response shapes ---
@@ -135,12 +135,14 @@ impl PocketIdProvisioner {
             .join(self.api_version.users_path())
             .map_err(|e| ProvisionerError::ApiError(e.to_string()))?;
 
-        let response = self
+        let request = self
             .client
             .get(url)
             .header("X-API-KEY", &self.api_key)
-            .query(&[("search", term), ("pagination[limit]", "10")])
-            .send()
+            .query(&[("search", term), ("pagination[limit]", "10")]);
+        let response = self
+            .client
+            .send(request)
             .await
             .map_err(|e| ProvisionerError::HttpError(e.to_string()))?;
 
@@ -193,12 +195,14 @@ impl PocketIdProvisioner {
             is_admin: false,
         };
 
-        let response = self
+        let request = self
             .client
             .post(url)
             .header("X-API-KEY", &self.api_key)
-            .json(&body)
-            .send()
+            .json(&body);
+        let response = self
+            .client
+            .send(request)
             .await
             .map_err(|e| ProvisionerError::HttpError(e.to_string()))?;
 
@@ -231,12 +235,14 @@ impl PocketIdProvisioner {
 
         tracing::info!(user_id, ttl, endpoint = %url, "requesting one-time access token from PocketID");
 
-        let response = self
+        let request = self
             .client
             .post(url.clone())
             .header("X-API-KEY", &self.api_key)
-            .json(&serde_json::json!({ "ttl": ttl }))
-            .send()
+            .json(&serde_json::json!({ "ttl": ttl }));
+        let response = self
+            .client
+            .send(request)
             .await
             .map_err(|e| ProvisionerError::HttpError(e.to_string()))?;
 

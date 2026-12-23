@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+#[cfg(test)]
+use std::collections::BTreeSet;
 
 use axum::Router;
 pub(super) use axum::body::Body;
@@ -21,7 +24,7 @@ pub(super) use testware::{
 use crate::access::SESSION_KEY;
 use crate::auth_cache::AuthCache;
 use crate::auth_user::{AuthenticatedUser, User};
-use crate::retry_queue::NoopImportRetryRequestQueue;
+use crate::retry_queue::ImportRetryRequestQueue;
 use crate::routes::{auth, db_api, home, impersonation, invite};
 use crate::state::AppState;
 use repos::Repo;
@@ -73,6 +76,64 @@ pub(super) struct TestApp {
     pub(super) db: Db,
     router: Router,
     pub(super) storage: Arc<InMemory>,
+    pub(super) import_retries: Arc<TestImportRetryQueue>,
+    #[cfg(test)]
+    rest_requests: RestRequests,
+}
+
+#[derive(Default)]
+pub(super) struct TestImportRetryQueue(Mutex<Vec<common::jobs::RetryImportJob>>);
+
+impl TestImportRetryQueue {
+    pub(super) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    pub(super) fn jobs(&self) -> Vec<common::jobs::RetryImportJob> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl ImportRetryRequestQueue for TestImportRetryQueue {
+    async fn enqueue(
+        &self,
+        product_id: &str,
+        kind: common::import_failure::ImportKind,
+        id: &str,
+    ) -> Result<(), String> {
+        self.0.lock().unwrap().push(common::jobs::RetryImportJob {
+            product_id: product_id.into(),
+            kind,
+            import_id: id.into(),
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type RestRequests = Arc<Mutex<BTreeSet<(Option<String>, String, String)>>>;
+
+#[cfg(test)]
+async fn record_rest_request(
+    axum::extract::State(requests): axum::extract::State<RestRequests>,
+    request: Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Some(path) = request.extensions().get::<axum::extract::MatchedPath>()
+        && !request.headers().contains_key(axum::http::header::AUTHORIZATION)
+    {
+        let session = request
+            .headers()
+            .get(axum::http::header::COOKIE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        requests.lock().unwrap().insert((
+            session,
+            request.method().as_str().to_ascii_lowercase(),
+            path.as_str().to_owned(),
+        ));
+    }
+    next.run(request).await
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +228,15 @@ impl TestApp {
         provisioner: Option<Arc<dyn crate::provisioner::IdentityProvisioner>>,
         mutate_settings: impl FnOnce(&mut crate::settings::Settings),
     ) -> Self {
+        Self::with_services(provisioner, None, reqwest::Client::new().into(), mutate_settings).await
+    }
+
+    pub(super) async fn with_services(
+        provisioner: Option<Arc<dyn crate::provisioner::IdentityProvisioner>>,
+        email_sender: Option<Arc<dyn email::EmailSender>>,
+        http_client: crate::identity_http::IdentityHttp,
+        mutate_settings: impl FnOnce(&mut crate::settings::Settings),
+    ) -> Self {
         TestSetup::init();
         let db = TestSetup::create_db().await;
         // Match the ns/db in JWTs to the in-memory test DB (ns=test, db=test).
@@ -178,14 +248,15 @@ impl TestApp {
         let settings = Arc::new(settings);
         let storage_inner = Arc::new(InMemory::new());
         let storage: Arc<dyn object_store::ObjectStore> = storage_inner.clone();
+        let import_retries = Arc::new(TestImportRetryQueue::default());
         let state = AppState {
             repo: Arc::new(Repo::new(db.clone())),
             settings,
-            http_client: reqwest::Client::new(),
+            http_client,
             provisioner,
-            email_sender: None,
+            email_sender,
             storage,
-            retry_request_queue: Arc::new(NoopImportRetryRequestQueue),
+            retry_request_queue: import_retries.clone(),
             auth_cache: AuthCache::default(),
         };
         let session_store = MemoryStore::default();
@@ -194,12 +265,18 @@ impl TestApp {
             .with_same_site(SameSite::Lax)
             .with_expiry(Expiry::OnInactivity(time::Duration::hours(4)))
             .with_secure(false);
+        let rest = db_api::router(&state).merge(invite::api_router());
+        #[cfg(test)]
+        let rest_requests = RestRequests::default();
+        #[cfg(test)]
+        let rest = rest.route_layer(axum::middleware::from_fn_with_state(
+            rest_requests.clone(), record_rest_request,
+        ));
         let router = Router::new()
             .merge(home::router())
             .merge(auth::router())
             .merge(impersonation::router())
-            .merge(db_api::router(&state))
-            .merge(invite::api_router())
+            .merge(rest)
             .merge(invite::router())
             .route("/test/login", post(test_login_handler))
             .layer(session_layer)
@@ -208,7 +285,21 @@ impl TestApp {
             db,
             router,
             storage: storage_inner,
+            import_retries,
+            #[cfg(test)]
+            rest_requests,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn rest_methods_for(&self, session: Option<&str>) -> BTreeSet<(String, String)> {
+        self.rest_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(cookie, _, _)| cookie.as_deref() == session)
+            .map(|(_, method, path)| (method.clone(), path.clone()))
+            .collect()
     }
 
     pub(super) async fn new() -> Self {
@@ -240,8 +331,12 @@ impl TestApp {
         .await
     }
 
+    pub(super) async fn response(&self, req: Request<Body>) -> axum::response::Response {
+        self.router.clone().oneshot(req).await.unwrap()
+    }
+
     pub(super) async fn send(&self, req: Request<Body>) -> (StatusCode, Bytes, Option<String>) {
-        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let resp = self.response(req).await;
         let status = resp.status();
         let cookie = resp
             .headers()
@@ -301,6 +396,7 @@ impl TestApp {
         (status, bytes)
     }
 
+    #[cfg(test)]
     pub(super) async fn call_bearer(
         &self,
         method: &str,
@@ -308,6 +404,16 @@ impl TestApp {
         body: Option<Value>,
         token: &str,
     ) -> StatusCode {
+        self.call_bearer_full(method,uri,body,token).await.0
+    }
+
+    pub(super) async fn call_bearer_full(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> (StatusCode,Bytes) {
         let mut b = Request::builder()
             .method(method)
             .uri(uri)
@@ -318,8 +424,8 @@ impl TestApp {
         let body_bytes = body
             .map(|v| Body::from(v.to_string()))
             .unwrap_or_else(Body::empty);
-        let (status, _, _) = self.send(b.body(body_bytes).unwrap()).await;
-        status
+        let (status, bytes, _) = self.send(b.body(body_bytes).unwrap()).await;
+        (status,bytes)
     }
 
     /// Call an endpoint and parse the response body as JSON.
@@ -334,6 +440,14 @@ impl TestApp {
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, json)
     }
+}
+
+pub(super) async fn set_product_public(db: &Db, product_id: &str) {
+    db.query("UPDATE type::record('products', $id) SET public = true")
+        .bind(("id", product_id.to_string()))
+        .await
+        .and_then(|result| result.check())
+        .expect("set public failed");
 }
 
 pub(super) async fn grant_product_role(db: &Db, user_id: &str, product_id: &str, role: &str) {

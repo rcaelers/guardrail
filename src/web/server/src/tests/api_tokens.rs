@@ -559,3 +559,41 @@ async fn test_update_product_api_token() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn admin_token_round_trips_optional_bindings() {
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let session = Some(f.admin.as_str());
+    let body =
+        json!({"description": "bindings", "isActive": true, "entitlements": ["symbol-upload"]});
+    let (status, token) = app
+        .call_json("POST", "/api-tokens", Some(body.clone()), session)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = token["id"].as_str().unwrap();
+    let mut scoped = body.clone();
+    scoped["productId"] = json!(f.products[0].id);
+    scoped["userId"] = json!(f.non_admin_id);
+    for update in [None, Some(scoped), Some(body)] {
+        if let Some(fields) = &update {
+            assert_eq!(
+                app.call("PATCH", &format!("/api-tokens/{id}"), Some(fields.clone()), session)
+                    .await,
+                StatusCode::NO_CONTENT
+            );
+        }
+        let (status, tokens) = app.call_json("GET", "/api-tokens", None, session).await;
+        assert_eq!(status, StatusCode::OK);
+        let row = tokens
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let expected = update.unwrap_or_default();
+        for field in ["productId", "userId"] {
+            assert_eq!(row[field], expected[field], "{field}");
+        }
+    }
+}

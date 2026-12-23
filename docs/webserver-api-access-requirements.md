@@ -34,7 +34,7 @@ The minimum role for a route is enough; higher roles also satisfy it. Admin bypa
 | ID | Requirement |
 | --- | --- |
 | A1 | Anonymous users may read only explicitly public product data. |
-| A2 | Anonymous users must not read users, memberships, invitations, API tokens, private crashes, private attachments, or private symbols. |
+| A2 | Public readers may view crash summaries for public products. Full reports, reporter details, annotations, notes, and attachments require product readonly access, even on public products. Users, memberships, invitations, API tokens, and private product data require authorization. |
 | A3 | Anonymous users must not create, update, delete, grant, revoke, upload, merge, add notes, change state, or impersonate. |
 | R1 | Readonly product users may read the product, crash groups, crash detail, annotations, attachments, and symbols for that product. |
 | R2 | Readonly product users must not mutate the product, crash state, notes/annotations, symbols, memberships, invitations, or API tokens. |
@@ -71,8 +71,9 @@ Status: `Covered` means there is an automated webserver test for the route's acc
 | `GET /products?scope=public` | Anonymous allowed; public products only | Covered | `products::test_list_products` |
 | `GET /products?scope=mine` | Authenticated/RLS-scoped user products | Covered | `products::test_list_products` |
 | `POST /products` | Admin only | Covered | `products::test_create_product` |
+| `GET /products/{id}/product-token` | Product maintainer or admin | Covered | `security::ingestion_token_is_confined_to_product_maintainers` |
 | `GET /products/{id}` | Public product or product readonly+ | Covered | `products::test_get_product` |
-| `POST /products/{id}` | Admin at DB layer; maintainer guard is not enough for update | Covered | `products::test_update_product_all_contexts`, `products::test_update_product_public_flag` |
+| `POST /products/{id}` | Product maintainer or global admin | Covered | `products::test_update_product_all_contexts`, `products::test_update_product_public_flag` |
 | `DELETE /products/{id}` | Admin only | Covered | `products::test_delete_product` |
 | `GET /products/{pid}/members` | RLS-scoped membership view | Covered | `products::test_list_members` |
 | `POST /products/{pid}/members/{uid}` | Product maintainer | Covered | `products::test_grant_access_all_contexts` |
@@ -83,13 +84,14 @@ Status: `Covered` means there is an automated webserver test for the route's acc
 | `POST /users/{id}` | Admin only through API | Covered | `users::test_update_user`, `users::test_update_user_missing_email` |
 | `DELETE /users/{id}` | Admin only | Covered | `users::test_delete_user` |
 | `POST /users/{id}/admin` | Admin only | Covered | `users::test_set_admin` |
-| `GET /users/find?q=...` | Authenticated session | Covered | `users::test_find_user_requires_session` |
+| `GET /users/find?q=...&productId=...` | Product maintainer, or global admin without a project. Returns only the user ID. | Covered | `users::test_find_user_requires_product_maintainer_or_admin` |
 | `GET /users/{id}/memberships` | Own user, admin, or global token | Covered | `users::test_memberships_self_or_admin`, `users::test_memberships_with_bearer_tokens` |
 | `GET /me` | Authenticated session | Covered | `users::test_get_me` |
+| `GET /crashes/metadata?productId=...&groups=...` | Public product or product readonly+ | Covered | `crashes::test_crash_page_requests_bound_the_work_for_large_groups`, `public_reads` |
 | `GET /crashes?productId=...` | Public product or product readonly+ | Covered | `crashes::test_list_groups`, `crashes::test_list_groups_with_crash_data`, edge-case crash list tests |
 | `GET /crashes/{group_id}` | Public product or product readonly+ | Covered | `crashes::test_get_group`, `crashes::test_get_group_with_related` |
 | `GET /crashes/by-crash/{crash_id}` | Public product or product readonly+ | Covered | `crashes::test_get_crash_handler`, `crashes::test_get_crash_with_annotations_and_user_text` |
-| `GET /attachments/{id}/download` | Public product or product readonly+ | Covered | `attachments::test_download_attachment` |
+| `GET /attachments/{id}/download` | Product readonly+, including for public products | Covered | `attachments::test_download_attachment`, `public_reads::public_read_routes_preserve_project_and_report_privacy` |
 | `POST /crashes/{group_id}/status` | Product readwrite+ | Covered | `crashes::test_set_crash_status_requires_session`, `crashes::test_crash_mutations_by_product_role` |
 | `POST /crashes/{group_id}/notes` | Product readwrite+ | Covered | `crashes::test_add_note_requires_session`, `crashes::test_add_note_on_group`, `crashes::test_crash_mutations_by_product_role` |
 | `POST /crashes/{group_id}/merge` | Product maintainer | Covered | `crashes::test_merge_groups_requires_session`, `crashes::test_merge_groups_success`, `crashes::test_crash_mutations_by_product_role` |
@@ -106,8 +108,8 @@ Status: `Covered` means there is an automated webserver test for the route's acc
 | `DELETE /products/{pid}/api-tokens/{id}` | Product maintainer or matching/global token | Covered | `api_tokens::test_delete_product_api_token_all_contexts`, `api_tokens::test_product_api_tokens_with_bearer_tokens` |
 | `GET /invitations` | Authenticated session; list scoped by admin/maintained products | Covered | `invitations::test_list_invitations_requires_session` |
 | `POST /invitations` | Admin, product maintainer within maintained products, or entitled token | Covered | `invitations::test_create_invitation_admin`, `invitations::test_create_invitation_non_admin_restrictions`, token invitation tests |
-| `PUT /invitations/{id}` | Admin or maintainer overlap; grants limited to maintained products | Covered | `invitations::test_update_invitation_requires_session`, `invitations::test_update_invitation_success` |
-| `DELETE /invitations/{id}` | Admin, creator, or maintainer overlap | Covered | `invitations::test_revoke_invitation_requires_session`, `invitations::test_revoke_invitation_existing` |
+| `PUT /invitations/{id}` | Global admin or maintainer of an included project. Partial access permits changes only to the caller's grants. | Covered | `invitations::test_update_invitation_success`, `invitations::test_list_and_revoke_scope_grants_to_maintained_products` |
+| `DELETE /invitations/{id}` and `POST /invitations/{id}/send` | Global admin or maintainer authorized for the whole invitation | Covered | `authorization_matrix::protected_rest_routes_deny_unauthorized_requests_without_writes`, `invitations::test_list_and_revoke_scope_grants_to_maintained_products` |
 | `GET /invitations/redeem/{code}` | Public valid-code lookup | Covered | `invitations::test_get_invite_info`, pending/setup-url tests |
 | `POST /invitations/redeem/{code}` | Public valid-code redemption | Covered | `invitations::test_redeem_invite_json_*` |
 | `GET /invite/{code}` | Public valid-code form | Covered | `invitations::test_show_invite_form*` |
@@ -117,5 +119,6 @@ Status: `Covered` means there is an automated webserver test for the route's acc
 
 - Product data visibility is primarily enforced by SurrealDB RLS. Tests assert both HTTP status and response contents where leakage would otherwise be easy to miss.
 - Product mutations now use explicit route guards for operations whose URL does not directly carry a product ID (`/crashes/{group_id}/...`, `/symbols/{id}`).
-- `POST /products/{id}` intentionally remains admin-only at the database permission layer even though the route guard accepts maintainers; tests document the resulting `404` for maintainer-only product updates.
+- The authorization matrix compares requests from each browser session with the registered database and invitation REST methods. It verifies denied requests leave the database, object store, and retry queue intact.
+- Invitations spanning projects outside a maintainer's scope expose only managed grants. Sending, sharing the code, changing whole-invitation settings, and deleting require authority over the whole invitation.
 - There is no separate generic "add annotation" API. User annotations are represented by `POST /crashes/{group_id}/notes`.

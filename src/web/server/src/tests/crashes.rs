@@ -700,16 +700,16 @@ async fn test_add_note_on_group() {
     );
 
     // Admin with session → 200
-    assert_eq!(
-        app.call(
+    let (status, note) = app
+        .call_json(
             "POST",
             &format!("/crashes/{gid}/notes"),
             Some(note_body.clone()),
-            Some(&f.admin)
+            Some(&f.admin),
         )
-        .await,
-        StatusCode::OK,
-    );
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(note["author"], "Admin");
     // Non-admin with readwrite/maintainer role also succeeds
     let gid2 = create_test_crash_group(&app.db, &f.products[1].id).await;
     assert_eq!(
@@ -2042,4 +2042,45 @@ async fn test_merge_records_the_merged_fingerprint() {
     let mut aliases = found.merged_fingerprints.clone();
     aliases.sort();
     assert_eq!(aliases, vec!["fp-b", "fp-c"]);
+}
+
+#[tokio::test]
+async fn deleting_crashes_refreshes_the_surviving_group() {
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[1].id;
+    let session = Some(f.non_admin.as_str());
+    let group = create_test_crash_group(&app.db, pid).await;
+    let mut crashes = Vec::new();
+    for day in [3, 1, 2] {
+        let id = create_test_crash_in_group(&app.db, pid, &group).await;
+        app.db
+            .query("UPDATE type::record('crashes', $id) SET created_at = type::datetime($date)")
+            .bind(("id", id.clone()))
+            .bind(("date", format!("2026-03-0{day}T00:00:00Z")))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        crashes.push(id);
+    }
+    for (index, count, last) in [(1, 2, "2026-03-03"), (0, 1, "2026-03-02")] {
+        assert_eq!(
+            app.call("DELETE", &format!("/crashes/by-crash/{}", crashes[index]), None, session)
+                .await,
+            StatusCode::NO_CONTENT
+        );
+        let (status, body) = app
+            .call_json("GET", &format!("/crashes/{group}"), None, session)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["count"], count);
+        assert!(
+            body["firstSeen"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-03-02")
+        );
+        assert!(body["lastSeen"].as_str().unwrap().starts_with(last));
+    }
 }

@@ -1,0 +1,24 @@
+[package]
+name = "guardrail-fuzz"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+rest-authorization = ["dep:arbitrary", "dep:libfuzzer-sys", "dep:web"]
+
+[dependencies]
+arbitrary = { version = "1.4", features = ["derive"], optional = true }
+libfuzzer-sys = { version = "0.4", optional = true }
+web = { path = "../src/web/server", features = ["rest-fuzz"], optional = true }
+
+[[bin]]
+name = "rest_authorization"
+path = "fuzz_targets/rest_authorization.rs"
+test = false
+doc = false
+bench = false
+required-features = ["rest-authorization"]

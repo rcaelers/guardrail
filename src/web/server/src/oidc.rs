@@ -226,10 +226,8 @@ async fn fetch_discovery(state: &AppState, oidc: &Oidc) -> AppResult<OidcDiscove
         .unwrap_or(oidc.issuer_url.as_str())
         .trim_end_matches('/');
     let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-    let response = state
-        .http_client
-        .get(&discovery_url)
-        .send()
+    let request = state.http_client.get(&discovery_url);
+    let response = state.http_client.send(request)
         .await
         .map_err(|e| {
             AppError::internal(format!("OIDC discovery request to {discovery_url} failed: {e}"))
@@ -344,11 +342,9 @@ async fn exchange_code(
     if let Some(verifier) = code_verifier {
         params.push(("code_verifier", verifier));
     }
-    let response = state
-        .http_client
-        .post(token_endpoint)
-        .form(&params)
-        .send()
+    let request = state.http_client.post(token_endpoint)
+        .form(&params);
+    let response = state.http_client.send(request)
         .await
         .map_err(|e| {
             AppError::internal(format!(
@@ -373,11 +369,9 @@ async fn fetch_userinfo(
     userinfo_endpoint: &str,
     access_token: &str,
 ) -> AppResult<OidcUserInfo> {
-    let response = state
-        .http_client
-        .get(userinfo_endpoint)
-        .bearer_auth(access_token)
-        .send()
+    let request = state.http_client.get(userinfo_endpoint)
+        .bearer_auth(access_token);
+    let response = state.http_client.send(request)
         .await
         .map_err(|e| {
             AppError::internal(format!("OIDC userinfo request to {userinfo_endpoint} failed: {e}"))
@@ -587,7 +581,7 @@ mod tests {
         AppState {
             repo: Arc::new(Repo::new(db)),
             settings: Arc::new(settings),
-            http_client: reqwest::Client::new(),
+            http_client: reqwest::Client::new().into(),
             provisioner: None,
             email_sender: None,
             storage,

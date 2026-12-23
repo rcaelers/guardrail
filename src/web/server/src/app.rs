@@ -106,7 +106,7 @@ impl GuardrailWebApp {
             .expect("Failed to define JWT access method");
         }
 
-        let http_client = {
+        let http_client: crate::identity_http::IdentityHttp = {
             let mut builder =
                 reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
             if settings
@@ -117,7 +117,7 @@ impl GuardrailWebApp {
             {
                 builder = builder.danger_accept_invalid_certs(true);
             }
-            builder.build().expect("Failed to build HTTP client")
+            builder.build().expect("Failed to build HTTP client").into()
         };
 
         let provisioner: Option<Arc<dyn IdentityProvisioner>> =

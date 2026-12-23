@@ -11,7 +11,11 @@ path = "src/main.rs"
 name = "guardrailctl"
 path = "src/bin/tool.rs"
 
+[features]
+rest-fuzz = ["dep:testware"]
+
 [dependencies]
+testware = { path = "../../backend/testware", optional = true }
 semver.workspace = true
 repos = { path = "../../common/repos" }
 data = { path = "../../common/data" }

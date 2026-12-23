@@ -484,6 +484,7 @@ async fn test_list_and_revoke_scope_grants_to_maintained_products() {
         &f.admin,
         json!({
             "is_admin": false,
+            "max_uses": 2,
             "grants": [
                 {"product_id": f.products[2].id, "role": "readonly"},
                 {"product_id": f.products[3].id, "role": "readonly"},
@@ -504,11 +505,31 @@ async fn test_list_and_revoke_scope_grants_to_maintained_products() {
     let grants = inv["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 1, "non_admin should only see their own product's grant");
     assert_eq!(grants[0]["product_id"], f.products[2].id);
+    assert_eq!(inv["code"], "");
+
+    for (method, path, body) in [
+        ("POST", format!("/invitations/{id}/send"), Some(json!({"to": "reader@example.test"}))),
+        ("DELETE", format!("/invitations/{id}"), None),
+    ] {
+        assert_eq!(app.call(method, &path, body, Some(&f.non_admin)).await, StatusCode::FORBIDDEN);
+    }
+
+    // The maintainer can change their grant while whole-invitation settings stay scoped.
+    let (status, updated) = app.call_json(
+        "PUT", &format!("/invitations/{id}"),
+        Some(json!({"is_admin": false, "max_uses": 3, "grants": [{"product_id": f.products[2].id, "role": "readwrite"}]})),
+        Some(&f.non_admin),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["code"], "");
+    assert_eq!(updated["max_uses"], 2);
+    assert_eq!(updated["grants"], json!([{"product_id": f.products[2].id, "role": "readwrite"}]));
 
     // admin still sees both grants.
     let (_, admin_body) = app.call_json("GET", "/invitations", None, Some(&f.admin)).await;
     let admin_inv = admin_body.as_array().unwrap().iter().find(|v| v["id"] == id).unwrap();
     assert_eq!(admin_inv["grants"].as_array().unwrap().len(), 2);
+    assert_ne!(admin_inv["code"], "");
 
     // non_admin revoking removes only their grant; invitation stays active.
     let (status, body) = app
