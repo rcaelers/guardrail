@@ -1,6 +1,5 @@
-// Expensive crash-list enrichment, loaded after the lightweight group rows
-// have rendered. Keeping this separate prevents previews, trends and version
-// discovery from delaying the Crashes tab's first paint.
+// The crash list requests trends and versions after first paint. Keep the
+// full enrichment response for clients that omit the list of visible groups.
 
 import type { RequestHandler } from './$types';
 import { error } from '@sveltejs/kit';
@@ -15,6 +14,11 @@ export const GET: RequestHandler = async ({ params, url, locals, request }) => {
     : await adapter.getProduct(params.product);
   if (!product) throw error(404, `Product "${params.product}" not found`);
   if (!locals.user && !product.public) throw error(401);
+
+  const groupIds = url.searchParams.get('groups');
+  if (groupIds !== null) {
+    return Response.json(await adapter.crashListMetadata(product.id, groupIds));
+  }
 
   const version = url.searchParams.get('version') ?? 'all';
   const status = (url.searchParams.get('status') ?? 'all') as Status | 'all';

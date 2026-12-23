@@ -533,6 +533,11 @@ export interface ListResult {
   versions: string[];
 }
 
+export interface CrashListMetadata {
+  versions: string[];
+  trends: Record<string, number[]>;
+}
+
 export interface GroupCrashesResult {
   crashes: CrashSummary[];
   /** Member crashes in the group, ignoring limit/offset. */
@@ -632,12 +637,13 @@ export interface GuardrailAdapter {
 
   // --- crashes ---
   listGroups(q: ListQuery): Promise<ListResult>;
+  crashListMetadata(productId: string, groupIds: string): Promise<CrashListMetadata>;
   getGroup(id: string): Promise<CrashGroup | null>;
   /** Paged member crashes of a group — cheaper than getGroup, which also
    *  composes notes, related groups and the representative crash. */
   listGroupCrashes(
     groupId: string,
-    opts?: { limit?: number; offset?: number; hasUserText?: boolean; version?: string }
+    opts?: { limit?: number; offset?: number; hasUserText?: boolean; version?: string; preview?: boolean }
   ): Promise<GroupCrashesResult>;
   /** Returns a single crash plus its parent group, or null. */
   getCrash(id: string, opts?: { compact?: boolean }): Promise<{ crash: Crash; group: CrashGroup } | null>;

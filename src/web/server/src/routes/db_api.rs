@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/api-tokens/entitlements", get(list_entitlements_handler))
         .route("/attachments/{id}/download", get(download_attachment))
         .route("/crashes", get(list_groups))
+        .route("/crashes/metadata", get(crash_list_metadata))
         .route("/crashes/{id}", get(get_group).delete(delete_group))
         .route("/crashes/{id}/crashes", get(list_group_crashes))
         .route("/crashes/{id}/merge", post(merge_groups))
@@ -497,6 +498,12 @@ fn extract_short_id(s: &str) -> String {
     after
         .trim_matches(|c: char| c == '⟨' || c == '⟩' || c == '`')
         .to_string()
+}
+
+fn trend_bucket(created_at: &Value, now: OffsetDateTime) -> Option<usize> {
+    let ts = OffsetDateTime::parse(created_at.as_str()?, &Rfc3339).ok()?;
+    let days_ago = (now - ts).whole_days();
+    (0..28).contains(&days_ago).then(|| (13 - days_ago / 2) as usize)
 }
 
 fn apply_rep(mut group: Value, rep: Option<&Value>) -> Value {
@@ -1708,6 +1715,55 @@ async fn revoke_access(
 // --------------------------------------------------------------------
 
 #[derive(Deserialize)]
+struct CrashListMetadataQuery {
+    #[serde(rename = "productId")]
+    product_id: String,
+    #[serde(default)]
+    groups: String,
+}
+
+async fn crash_list_metadata(
+    State(s): State<AppState>,
+    session: Session,
+    Query(q): Query<CrashListMetadataQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let db = s.user_db(&session).await?;
+    let mut trends: HashMap<_, _> = q.groups
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .take(100)
+        .map(|id| (id, [0u64; 14]))
+        .collect();
+    // Both columns use the same product scan. The response needs no report
+    // summaries, attachment metadata or object-storage requests.
+    let rows = run_value(
+        &db,
+        "SELECT report.version AS version, created_at, group_id
+         FROM crashes WHERE product_id = type::record('products', $pid)",
+        vec![("pid", json!(q.product_id))],
+    )
+    .await?;
+    let now = OffsetDateTime::now_utc();
+    let mut versions = std::collections::BTreeSet::new();
+    for row in &rows {
+        if let Some(version) = row["version"].as_str().filter(|v| !v.is_empty()) {
+            versions.insert(version);
+        }
+        if let Some(group) = row["group_id"].as_str()
+            && let Some(buckets) = trends.get_mut(extract_short_id(group).as_str())
+            && let Some(bucket) = trend_bucket(&row["created_at"], now)
+        {
+            buckets[bucket] += 1;
+        }
+    }
+
+    Ok(Json(json!({
+        "versions": versions.into_iter().rev().collect::<Vec<_>>(),
+        "trends": trends,
+    })))
+}
+
+#[derive(Deserialize)]
 struct ListGroupsQuery {
     #[serde(rename = "productId")]
     product_id: String,
@@ -1931,14 +1987,8 @@ async fn list_groups(
         }
 
         // 30D trend: 14 two-day buckets; bucket 0 = oldest, 13 = most recent
-        if let Some(created_str) = r.get("created_at").and_then(|v| v.as_str())
-            && let Ok(ts) = OffsetDateTime::parse(created_str, &Rfc3339)
-        {
-            let days_ago = (now - ts).whole_days();
-            if (0..28).contains(&days_ago) {
-                let bucket = (13 - days_ago / 2) as usize;
-                trends.entry(gid.clone()).or_insert([0u64; 14])[bucket] += 1;
-            }
+        if let Some(bucket) = trend_bucket(&r["created_at"], now) {
+            trends.entry(gid.clone()).or_insert([0u64; 14])[bucket] += 1;
         }
 
         reps.entry(gid).or_insert(r);
@@ -2086,6 +2136,8 @@ struct GroupCrashesQuery {
     version: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    /// Fetch event summaries without waiting for attachment availability.
+    preview: Option<bool>,
 }
 
 /// Paged member crashes of one group. Cheaper than GET /crashes/{id}, which
@@ -2125,30 +2177,57 @@ async fn list_group_crashes(
         sql.push_str(&format!(" START {offset}"));
     }
 
-    let count_sql = format!(
-        "SELECT count() AS total FROM crashes
-         WHERE group_id = type::record('crash_groups', $gid){user_text_clause}
-         GROUP ALL"
-    );
+    let preview = q.preview == Some(true);
+    let count_sql = if preview && user_text_clause.is_empty() {
+        "SELECT count AS total FROM ONLY type::record('crash_groups', $gid)".to_string()
+    } else {
+        format!(
+            "SELECT count() AS total FROM crashes
+             WHERE group_id = type::record('crash_groups', $gid){user_text_clause}
+             GROUP ALL"
+        )
+    };
     let mut binds = vec![("gid", Value::String(id.clone()))];
     if let Some(version) = version_filter {
         binds.push(("version", Value::String(version.to_string())));
     }
-    let (crashes, totals, user_text_res) = tokio::join!(
+    let (crashes, totals) = tokio::try_join!(
         run_value(&db, &sql, binds.clone()),
-        run_value(&db, &count_sql, binds.clone()),
-        user_text_crash_ids(
-            &db,
-            "crash_id IN (SELECT VALUE id FROM crashes
-                          WHERE group_id = type::record('crash_groups', $gid))",
-            vec![("gid", Value::String(id.clone()))],
-        ),
-    );
-    let mut crashes = crashes?;
+        run_value(&db, &count_sql, binds),
+    )?;
+    let mut crashes = crashes;
     for crash in &mut crashes {
         lift_report_fields(crash);
     }
-    let user_text_crashes = user_text_res?;
+    let total = totals
+        .first()
+        .and_then(|v| v.get("total"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(crashes.len() as u64);
+
+    if crashes.is_empty() {
+        return Ok(Json(json!({ "crashes": crashes, "total": total })));
+    }
+
+    let ids: Vec<_> = crashes
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .map(|id| RecordId::new("crashes", extract_short_id(id)))
+        .collect();
+    let mut response = db
+        .query("SELECT meta::id(crash_id) AS crash, storage_path AS path
+                FROM attachments WHERE name = 'user-text' AND crash_id IN $ids")
+        .bind(("ids", ids))
+        .await
+        .map_err(server_error)?;
+    let rows: Vec<Value> = response.take(0).map_err(server_error)?;
+    let user_text_crashes: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            let id = extract_short_id(row["crash"].as_str()?);
+            Some((id, row["path"].as_str()?.to_owned()))
+        })
+        .collect();
     // Same marker the list response puts on its inline previews, so a row keeps
     // its user-description flag after "load more" replaces the preview.
     for crash in &mut crashes {
@@ -2160,12 +2239,9 @@ async fn list_group_crashes(
             obj.insert("hasUserText".into(), json!(has));
         }
     }
-    mark_user_text_availability(&s.storage, &mut crashes, &user_text_crashes).await;
-    let total = totals?
-        .first()
-        .and_then(|v| v.get("total"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(crashes.len() as u64);
+    if !preview {
+        mark_user_text_availability(&s.storage, &mut crashes, &user_text_crashes).await;
+    }
 
     Ok(Json(json!({ "crashes": crashes, "total": total })))
 }

@@ -25,6 +25,7 @@ export const GET: RequestHandler = async ({ params, url, locals, request }) => {
   const result = await adapter.listGroupCrashes(params.id, {
     limit,
     offset,
+    preview: url.searchParams.get('preview') === 'true' || undefined,
     hasUserText: url.searchParams.get('hasUserText') === 'true' || undefined,
     version: url.searchParams.get('version') ?? undefined
   });

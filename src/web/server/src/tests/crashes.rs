@@ -415,7 +415,9 @@ async fn test_crash_page_requests_bound_the_work_for_large_groups() {
         .unwrap();
 
     let list_uri = format!("/crashes?productId={pid}&details=false&previews=true&limit=1");
-    let (status, list) = app.call_json("GET", &list_uri, None, Some(&f.non_admin)).await;
+    let (status, list) = app
+        .call_json("GET", &list_uri, None, Some(&f.non_admin))
+        .await;
     assert_eq!(status, StatusCode::OK);
     let group = &list["groups"][0];
     assert_eq!(group["id"], gid);
@@ -442,6 +444,28 @@ async fn test_crash_page_requests_bound_the_work_for_large_groups() {
     assert_eq!(detail["group"]["notes"], full["group"]["notes"]);
     assert_eq!(detail["group"]["related"], full["group"]["related"]);
     assert_eq!(full["group"]["crashes"].as_array().map(Vec::len), Some(132));
+
+    let preview_url = format!("/crashes/{gid}/crashes?limit=5&preview=true");
+    let (status, preview) = app
+        .call_json("GET", &preview_url, None, Some(&f.non_admin))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["total"], 132);
+    assert_eq!(preview["crashes"].as_array().map(Vec::len), Some(5));
+    assert_eq!(preview["crashes"][0]["id"], cid);
+
+    let metadata_url = format!("/crashes/metadata?productId={pid}&groups={gid}");
+    let (status, metadata) = app
+        .call_json("GET", &metadata_url, None, Some(&f.non_admin))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metadata["versions"], json!(["1.2.3"]));
+    assert_eq!(metadata["trends"][&gid][13], 132);
+    assert!(metadata.get("groups").is_none());
+    let (status, anonymous) = app.call_json("GET", &metadata_url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(anonymous["versions"], json!([]));
+    assert_eq!(anonymous["trends"][&gid][13], 0);
 }
 
 // API calls:

@@ -25,64 +25,30 @@ export const load: PageServerLoad = async ({ url, parent, request }) => {
   const limit = [10, 25, 50, 100].includes(limitRaw) ? limitRaw : 25;
   const offset = (page - 1) * limit;
 
-  // The common views need only the group rows and a short preview per row.
-  // Load the more expensive list enrichment after rendering the first detail.
+  // The common views can render from group rows. The browser requests
+  // the selected report and the trends independently of this load.
   const deferListDetails =
     version === 'all' &&
     !userText &&
     search.trim() === '' &&
     (sort === 'count' || sort === 'recent');
 
-  const requestedCrashId = url.searchParams.get('crash');
-  const requestedGroupId = url.searchParams.get('id');
-  const loadSelection = async (crashId: string) => {
-    try {
-      const bundle = await adapter.getCrash(crashId, { compact: true });
-      return bundle?.crash.productId === product.id ? bundle : null;
-    } catch (cause) {
-      console.error('Unable to load the selected crash', cause);
-      return null;
-    }
-  };
-  const [list, requestedCrash] = await Promise.all([
-    adapter.listGroups({
-      productId: product.id,
-      version: version === 'all' ? undefined : version,
-      status: status === 'all' ? undefined : (status as Status),
-      search,
-      sort,
-      hasUserText: userText || undefined,
-      details: deferListDetails ? false : undefined,
-      previews: deferListDetails ? true : undefined,
-      limit,
-      offset
-    }),
-    requestedCrashId ? loadSelection(requestedCrashId) : null
-  ]);
-
-  let selected = requestedCrash;
-  let selectedId = requestedCrashId;
-  if (!requestedCrashId) {
-    const group = requestedGroupId
-      ? list.groups.find((row) => row.id === requestedGroupId)
-      : list.groups[0];
-    selectedId = group?.crashes?.[0]?.id ?? null;
-    const groupId = group?.id ?? requestedGroupId;
-    if (groupId && !group?.crashes) {
-      const { crashes } = await adapter.listGroupCrashes(groupId, {
-        limit: 1,
-        version: version === 'all' ? undefined : version,
-        hasUserText: userText || undefined
-      });
-      selectedId = crashes[0]?.id ?? null;
-    }
-    if (selectedId) selected = await loadSelection(selectedId);
-  }
+  const list = await adapter.listGroups({
+    productId: product.id,
+    version: version === 'all' ? undefined : version,
+    status: status === 'all' ? undefined : status,
+    search,
+    sort,
+    hasUserText: userText || undefined,
+    details: deferListDetails ? false : undefined,
+    limit,
+    offset
+  });
 
   return {
     list,
-    selected,
-    selectionFailed: !!selectedId && !selected,
+    requestedCrashId: url.searchParams.get('crash'),
+    requestedGroupId: url.searchParams.get('id'),
     deferListDetails,
     filters: { version, status, search, sort, userText, page, limit }
   };

@@ -28,7 +28,7 @@
 //   DEL  /symbols/:id
 
 import type {
-  GuardrailAdapter, Crash, CrashGroup, GroupCrashesResult, ListQuery, ListResult, Note, Status,
+  GuardrailAdapter, Crash, CrashGroup, CrashListMetadata, GroupCrashesResult, ListQuery, ListResult, Note, Status,
   User, Product, Role, MembershipWithUser, MembershipWithProduct,
   Symbol as SymbolRow, SymbolQuery,
   ImportLogEntry, RetryImportRef,
@@ -309,13 +309,17 @@ export function httpAdapter(baseUrl: string, cookieHeader: string = ''): Guardra
       const r = await req(`/crashes?${qs(q as unknown as Record<string, unknown>)}`);
       return json<ListResult>(r, 'listGroups');
     },
+    async crashListMetadata(productId, groupIds) {
+      const r = await req(`/crashes/metadata?${qs({ productId, groups: groupIds })}`);
+      return json<CrashListMetadata>(r, 'crashListMetadata');
+    },
     async getGroup(id) {
       const r = await req(`/crashes/${encodeURIComponent(id)}`);
       if (r.status === 404) return null;
       return json<CrashGroup>(r, 'getGroup');
     },
     async listGroupCrashes(groupId, opts): Promise<GroupCrashesResult> {
-      const query = qs({ limit: opts?.limit, offset: opts?.offset, hasUserText: opts?.hasUserText, version: opts?.version });
+      const query = qs({ limit: opts?.limit, offset: opts?.offset, hasUserText: opts?.hasUserText, version: opts?.version, preview: opts?.preview });
       const suffix = query ? `?${query}` : '';
       const r = await req(`/crashes/${encodeURIComponent(groupId)}/crashes${suffix}`);
       return json<GroupCrashesResult>(r, 'listGroupCrashes');
