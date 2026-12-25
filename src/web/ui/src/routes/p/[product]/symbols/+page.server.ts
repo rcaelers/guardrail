@@ -7,10 +7,6 @@ import { error, fail } from '@sveltejs/kit';
 import type { SymbolQuery } from '#lib/adapters/types.js';
 import { requireProductAccess } from '#lib/server/product-access.js';
 
-function canWrite(role: string | null | undefined): boolean {
-  return role === 'readwrite' || role === 'maintainer';
-}
-
 export const load: PageServerLoad = async ({ url, parent, request }) => {
   const adapter = createAdapter(request.headers.get('cookie') ?? '');
   const { product } = await parent();
@@ -30,24 +26,6 @@ export const load: PageServerLoad = async ({ url, parent, request }) => {
 };
 
 export const actions: Actions = {
-  upload: async ({ request, locals, params }) => {
-    if (!locals.user) throw error(401);
-    const adapter = createAdapter(request.headers.get('cookie') ?? '');
-    const { role, product } = await requireProductAccess(locals.user, params.product!, adapter);
-    if (!canWrite(role)) throw error(403, 'Read-only on this product');
-    const form = await request.formData();
-    const name = String(form.get('name') ?? '').trim();
-    if (!name) return fail(400, { error: 'Name required.' });
-    await adapter.uploadSymbol(product.id, {
-      name,
-      version: String(form.get('version') ?? '') || '0.0.0',
-      arch: String(form.get('arch') ?? 'x86_64'),
-      format: String(form.get('format') ?? 'PDB'),
-      size: String(form.get('size') ?? '1.0 MB'),
-      uploadedBy: locals.user.id
-    });
-    return { ok: true };
-  },
   delete: async ({ request, locals, params }) => {
     if (!locals.user) throw error(401);
     const adapter = createAdapter(request.headers.get('cookie') ?? '');

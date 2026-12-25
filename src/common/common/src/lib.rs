@@ -5,6 +5,7 @@ pub mod jobs;
 pub mod product_info;
 pub mod settings;
 pub mod shutdown;
+pub mod symbols;
 pub mod token;
 pub mod workers;
 pub mod version;

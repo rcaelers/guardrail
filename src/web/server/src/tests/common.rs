@@ -384,16 +384,10 @@ impl TestApp {
         if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
             b = b.header("origin", TEST_ORIGIN);
         }
-        if body.is_some() {
-            b = b.header("content-type", "application/json");
-        }
         if let Some(c) = cookie {
             b = b.header("cookie", c);
         }
-        let body_bytes = body
-            .map(|v| Body::from(v.to_string()))
-            .unwrap_or_else(Body::empty);
-        let (status, bytes, _) = self.send(b.body(body_bytes).unwrap()).await;
+        let (status, bytes, _) = self.send(test_request(b, body)).await;
         (status, bytes)
     }
 
@@ -415,17 +409,11 @@ impl TestApp {
         body: Option<Value>,
         token: &str,
     ) -> (StatusCode,Bytes) {
-        let mut b = Request::builder()
+        let b = Request::builder()
             .method(method)
             .uri(uri)
             .header("authorization", format!("Bearer {token}"));
-        if body.is_some() {
-            b = b.header("content-type", "application/json");
-        }
-        let body_bytes = body
-            .map(|v| Body::from(v.to_string()))
-            .unwrap_or_else(Body::empty);
-        let (status, bytes, _) = self.send(b.body(body_bytes).unwrap()).await;
+        let (status, bytes, _) = self.send(test_request(b, body)).await;
         (status,bytes)
     }
 
@@ -441,6 +429,25 @@ impl TestApp {
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, json)
     }
+}
+
+// A symbol file is the raw request body. Other endpoints use JSON.
+fn test_request(builder: http::request::Builder, body: Option<Value>) -> Request<Body> {
+    match body {
+        Some(Value::String(file)) => builder
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(file))
+            .unwrap(),
+        Some(value) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(value.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+pub(super) fn symbol_file(module: &str, id: &str) -> String {
+    format!("MODULE windows x86_64 {id} {module}\nPUBLIC 1000 0 main\n")
 }
 
 pub(super) async fn set_product_public(db: &Db, product_id: &str) {

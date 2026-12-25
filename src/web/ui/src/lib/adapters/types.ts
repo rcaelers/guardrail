@@ -670,14 +670,6 @@ export interface GuardrailAdapter {
 
   // --- symbols ---
   listSymbols(productId: string, q?: SymbolQuery): Promise<Symbol[]>;
-  uploadSymbol(productId: string, spec: {
-    name: string;
-    version?: string;
-    arch?: string;
-    format?: string;
-    size?: string;
-    uploadedBy: string;
-  }): Promise<Symbol>;
   deleteSymbol(id: string): Promise<void>;
 
   // --- import failures ---

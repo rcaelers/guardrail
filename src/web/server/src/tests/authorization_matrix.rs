@@ -451,8 +451,8 @@ async fn authorization_fixture() -> AuthorizationFixture {
             probe("DELETE", format!("{base}/api-tokens/{}", res.token), None, Maintainer),
             probe(
                 "POST",
-                format!("{base}/symbols"),
-                Some(json!({"name": "fixture.pdb"})),
+                format!("{base}/symbols?version=1.2.3"),
+                Some(json!(symbol_file("fixture.pdb", "CAFE01"))),
                 Maintainer,
             ),
             probe("DELETE", format!("/symbols/{}", res.symbol), None, Maintainer),
@@ -972,7 +972,7 @@ mod permitted {
                     && row["entitlements"] == json!(["symbol-upload"])
             }
             "validation_scripts" => path.contains("/validation-scripts"),
-            "symbols" => path.ends_with("/symbols") || path.starts_with("/symbols/"),
+            "symbols" => path.contains("/symbols?") || path.starts_with("/symbols/"),
             "annotations" => path.starts_with("/crashes/") && !path.ends_with("/status"),
             "crash_groups" => path.starts_with("/crashes/") && !path.contains("/notes"),
             "crashes" | "attachments" => {
@@ -1025,7 +1025,7 @@ mod permitted {
                     .replace(&source.token, &dest.token);
                 foreign = pid != other_pid;
             }
-            if let Some(fields) = body.as_mut() {
+            if let Some(fields) = body.as_mut().filter(|v| v.is_object()) {
                 if fields.get("imports").is_some() {
                     fields["imports"][0]["id"] = json!(other_pid);
                     foreign = pid != other_pid;
@@ -1118,7 +1118,17 @@ mod permitted {
                     && job.kind == ImportKind::Crash)
         );
         let current = storage_snapshot(&app).await;
-        assert!(current.iter().all(|entry| objects.contains(entry)));
+        let upload = permitted && probe.method == "POST" && probe.path.contains("/symbols?");
+        for entry in &current {
+            if !objects.contains(entry) {
+                assert!(upload);
+                assert_eq!(
+                    entry.0.as_ref(),
+                    format!("symbols/by-product/{}/fixture.pdb/CAFE01.sym", pid.unwrap())
+                );
+                assert_eq!(entry.1, symbol_file("fixture.pdb", "CAFE01"));
+            }
+        }
         for entry in objects {
             if !current.contains(&entry) {
                 assert!(

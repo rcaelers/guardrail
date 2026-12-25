@@ -112,7 +112,10 @@ impl MinidumpProcessor {
             error!("Failed to read minidump: {:?}", e);
             JobError::Failure("failed to read minidump".to_string())
         })?;
-        let provider = Symbolizer::new(S3SymbolSupplier::new(self.storage.clone()));
+        let provider = Symbolizer::new(
+            S3SymbolSupplier::for_product(self.storage.clone(), crash_info["product_id"].as_str())
+                .await,
+        );
         let state = minidump_processor::process_minidump_with_options(&dump, &provider, options)
             .await
             .expect("Failed to process minidump");

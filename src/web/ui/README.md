@@ -84,12 +84,31 @@ Per-product roles (enforced on the **server** — form actions check before call
 | Role         | Read crashes | Triage / notes | Merge groups | Upload symbols | Delete symbols | Manage members | Delete product |
 | ------------ | :----------: | :------------: | :----------: | :------------: | :------------: | :------------: | :------------: |
 | `readonly`   | ✓            |                |              |                |                |                |                |
-| `readwrite`  | ✓            | ✓              |              | ✓              |                |                |                |
+| `readwrite`  | ✓            | ✓              |              |                |                |                |                |
 | `maintainer` | ✓            | ✓              | ✓            | ✓              | ✓              | ✓              | ✓              |
 
 Platform-wide administrators (`user.isAdmin`) additionally get:
 - Access to `/admin/users` and `/admin/products`
 - Override for member management / product deletion on any product
+
+## Uploading debug symbols
+
+Maintainers and administrators can open **Symbols → Upload symbols** and
+select or drop multiple Breakpad `.sym` files from the original build.
+For Windows, a module named `workrave.pdb` normally comes from `workrave.sym`.
+Use `dump_syms` with the matching build if conversion is needed. A raw PDB
+cannot be uploaded directly.
+
+Enter the release version and, optionally, the channel, commit and build tag.
+All files in one batch share these values. The module name, architecture and
+debug ID come from each file. Selecting **Replace existing symbols** applies
+only to that module and debug ID in this product. A manual file takes priority
+over shared release symbols for future reports. The processor normally deletes
+the original minidump after processing, so existing reports stay unchanged.
+
+The browser sends one binary file per request using the current session and
+CSRF token. When starting the built UI outside its container, set
+`BODY_SIZE_LIMIT=64M` to match the server's 64 MiB per-file limit.
 
 ## Swap the data source
 

@@ -44,6 +44,8 @@ COPY --from=builder /build/build .
 
 ENV PORT=3000
 ENV HOST=0.0.0.0
+# adapter-node defaults to 512 KiB. Symbol files are sent one at a time.
+ENV BODY_SIZE_LIMIT=64M
 
 EXPOSE 3000
 

@@ -24,7 +24,7 @@
 //   POST /crashes/:id/notes               { body, author } -> Note
 //   POST /crashes/:id/merge               { mergedId }
 //   GET  /products/:pid/symbols?…         -> Symbol[]
-//   POST /products/:pid/symbols           { name, version, arch, format, size, uploadedBy } -> Symbol
+//   POST /products/:pid/symbols is streamed by the upload route.
 //   DEL  /symbols/:id
 
 import type {
@@ -408,10 +408,6 @@ export function httpAdapter(baseUrl: string, cookieHeader: string = ''): Guardra
         `/products/${encodeURIComponent(productId)}/symbols?${qs(q as unknown as Record<string, unknown>)}`
       );
       return json<SymbolRow[]>(r, 'listSymbols');
-    },
-    async uploadSymbol(productId, spec) {
-      const r = await jpost(`/products/${encodeURIComponent(productId)}/symbols`, spec);
-      return json<SymbolRow>(r, 'uploadSymbol');
     },
     async deleteSymbol(id) {
       const r = await jdel(`/symbols/${encodeURIComponent(id)}`);

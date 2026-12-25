@@ -1,10 +1,9 @@
 // Double-submit CSRF for the browser -> SvelteKit boundary.
 //
 // `hooks.server.ts` sets a readable `csrf` cookie and requires mutating requests
-// to echo it in the `x-csrf-token` header. Every SvelteKit-routed mutation the
-// app makes goes through `window.fetch` (form actions via `use:enhance`, the
-// manual `?/action` fetches, and `/logout`), so patching `fetch` once attaches
-// the header everywhere without touching individual forms.
+// to echo it in the `x-csrf-token` header. The fetch patch covers form actions,
+// manual fetches and logout. Symbol uploads use XMLHttpRequest for progress
+// events and explicitly send the same token.
 //
 // (The only native, non-fetch form posts go to the Rust `/auth/*` routes, which
 // bypass the SvelteKit server entirely; those are guarded by SameSite=Lax plus

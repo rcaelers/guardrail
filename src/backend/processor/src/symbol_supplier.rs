@@ -1,20 +1,53 @@
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::TryStreamExt;
 use minidump::Module;
 use minidump_unwind::{
     FileError, FileKind, LocateSymbolsResult, SymbolError, SymbolFile, SymbolSupplier,
 };
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
+use std::collections::HashSet;
 use std::{path::PathBuf, sync::Arc};
 use tracing::{debug, error, info};
 
 pub struct S3SymbolSupplier {
     pub storage: Arc<dyn ObjectStore>,
+    product: Option<String>,
+    overrides: HashSet<Path>,
 }
 
 impl S3SymbolSupplier {
     pub fn new(storage: Arc<dyn ObjectStore>) -> S3SymbolSupplier {
-        S3SymbolSupplier { storage }
+        S3SymbolSupplier {
+            storage,
+            product: None,
+            overrides: HashSet::new(),
+        }
+    }
+
+    /// List once per report instead of adding a storage miss for every loaded DLL.
+    pub async fn for_product(storage: Arc<dyn ObjectStore>, product: Option<&str>) -> Self {
+        let mut supplier = Self::new(storage);
+        if let Some(pid) = product
+            && let Some(prefix) = common::symbols::product_prefix(pid)
+        {
+            match supplier
+                .storage
+                .list(Some(&Path::from(prefix)))
+                .map_ok(|entry| entry.location)
+                .try_collect()
+                .await
+            {
+                Ok(paths) => {
+                    supplier.product = Some(pid.to_owned());
+                    supplier.overrides = paths;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "Cannot list product symbols, using shared symbols")
+                }
+            }
+        }
+        supplier
     }
 
     async fn get_symbols_object(&self, path: &str) -> Result<Bytes, SymbolError> {
@@ -118,6 +151,17 @@ impl SymbolSupplier for S3SymbolSupplier {
             }
 
             info!("Searching symbols for module_id: {}, build_id: {}", module_id, build_id);
+
+            if let Some(pid) = self.product.as_deref()
+                && let Some(path) = common::symbols::product_path(pid, &module_id, build_id)
+                && self.overrides.contains(&Path::from(path.as_str()))
+                && let Ok(data) = self.get_symbols_object(&path).await
+            {
+                return Ok(LocateSymbolsResult {
+                    symbols: self.parse_symbols(&data).await?,
+                    extra_debug_info: None,
+                });
+            }
 
             // Standard Breakpad layout first, then the flat one guardrail also writes.
             let paths = [
@@ -285,6 +329,30 @@ mod test {
         assert_eq!(found.symbols.publics.len(), 1);
     }
 
+    #[tokio::test]
+    async fn manual_symbols_are_used_only_for_the_uploading_product() {
+        let store = Arc::new(object_store::memory::InMemory::new());
+        let header = "MODULE windows x86_64 6A3F7C5516C000 libglib-2.0-0.dll";
+        let shared = format!("{header}\nPUBLIC 1000 0 shared\n");
+        let manual = format!("{shared}PUBLIC 2000 0 override\n");
+        let path =
+            common::symbols::product_path("A", "libglib-2.0-0.dll", "6A3F7C5516C000").unwrap();
+        store.put(&Path::from(path), manual.into()).await.unwrap();
+        store
+            .put(&Path::from("symbols/libglib-2.0-0.dll-6A3F7C5516C000"), shared.into())
+            .await
+            .unwrap();
+        let module = FakeModule::new(
+            Some(debugid::DebugId::nil()),
+            Some(debugid::CodeId::new("6a3f7c5516c000".to_string())),
+        );
+        for (product, expected) in [(Some("A"), 2), (Some("B"), 1), (None, 1)] {
+            let supplier = S3SymbolSupplier::for_product(store.clone(), product).await;
+            let found = supplier.locate_symbols(&module).await.unwrap();
+            assert_eq!(found.symbols.publics.len(), expected);
+        }
+    }
+
     #[test]
     fn basename_handles_windows_paths() {
         // What the minidump actually reports for the bundled GTK libraries.
@@ -326,88 +394,24 @@ mod test {
         assert_eq!(found.symbols.publics.len(), 1);
     }
 
+    const DEBUG_ID: &str = "EE9E2672A6863B084C4C44205044422E1";
+
     #[tokio::test]
     async fn test_s3_symbol_supplier_standard_path() {
-        let store = Arc::new(object_store::memory::InMemory::new());
-
-        let workspace_dir = std::env::var("CARGO_MANIFEST_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::current_dir().expect("Failed to get current directory"))
-            .ancestors()
-            .nth(3)
-            .expect("Failed to find workspace root")
-            .to_path_buf();
-
-        let minidump_path = workspace_dir.join("dev/6fda4029-be94-43ea-90b6-32fe2a78074a.dmp");
-        info!("minidump path: {:?}", minidump_path);
-        let dump = Minidump::read_path(minidump_path).unwrap();
-
-        let module_id = "crash.pdb";
-        let build_id = "EE9E2672A6863B084C4C44205044422E1";
-
-        // Use standard Breakpad path structure: symbols/{module_id}/{build_id}/{module_id}.sym
-        let symbols_path = format!("symbols/{}/{}/{}.sym", module_id, build_id, module_id);
-
-        let symbol_file_path = workspace_dir.join("dev/crash.sym");
-        let payload = tokio::fs::read(symbol_file_path)
-            .await
-            .map(PutPayload::from)
-            .expect("Failed to read symbol file");
-        store
-            .put(&Path::from(symbols_path), payload)
-            .await
-            .expect("Failed to put symbols");
-
-        let mut options = ProcessorOptions::default();
-        options.recover_function_args = true;
-
-        let provider = Symbolizer::new(S3SymbolSupplier::new(store));
-        let state = minidump_processor::process_minidump_with_options(&dump, &provider, options)
-            .await
-            .expect("Failed to process minidump");
-
-        let mut json_output = Vec::new();
-        state
-            .print_json(&mut json_output, false)
-            .expect("Failed to print json");
-        let json_str = String::from_utf8_lossy(&json_output);
-        let json: serde_json::Value =
-            serde_json::from_str(&json_str).expect("Failed to parse json");
-        info!(
-            "json_output pretty: {}",
-            serde_json::to_string_pretty(&json).expect("Failed to format json")
-        );
-
-        assert!(json["crashing_thread"].is_object());
-        assert!(json["crashing_thread"]["frames"].is_array());
-        assert!(json["crashing_thread"]["frames"][0]["missing_symbols"].is_boolean());
-        assert!(
-            !json["crashing_thread"]["frames"][0]["missing_symbols"]
-                .as_bool()
-                .unwrap()
-        );
-        assert_eq!(
-            json["crashing_thread"]["frames"][0]["module"]
-                .as_str()
-                .unwrap(),
-            "crash.exe"
-        );
-        assert_eq!(
-            json["crashing_thread"]["frames"][0]["function"]
-                .as_str()
-                .unwrap(),
-            "crash2()"
-        );
-        assert_eq!(
-            json["crashing_thread"]["frames"][4]["function"]
-                .as_str()
-                .unwrap(),
-            "main(int, char**)"
-        );
+        check_minidump(format!("symbols/crash.pdb/{DEBUG_ID}/crash.pdb.sym")).await;
     }
 
     #[tokio::test]
     async fn test_s3_symbol_supplier_alternate_path() {
+        check_minidump(format!("symbols/crash.pdb-{DEBUG_ID}")).await;
+    }
+
+    #[tokio::test]
+    async fn manual_symbols_resolve_real_minidump_frames() {
+        check_minidump(common::symbols::product_path("demo", "crash.pdb", DEBUG_ID).unwrap()).await;
+    }
+
+    async fn check_minidump(symbols_path: String) {
         let store = Arc::new(object_store::memory::InMemory::new());
 
         let workspace_dir = std::env::var("CARGO_MANIFEST_DIR")
@@ -422,12 +426,6 @@ mod test {
         info!("minidump path: {:?}", minidump_path);
         let dump = Minidump::read_path(minidump_path).unwrap();
 
-        let module_id = "crash.pdb";
-        let build_id = "EE9E2672A6863B084C4C44205044422E1";
-
-        // Use alternate path format: symbols/{module_id}-{build_id}
-        let symbols_path = format!("symbols/{}-{}", module_id, build_id);
-
         let symbol_file_path = workspace_dir.join("dev/crash.sym");
         let payload = tokio::fs::read(symbol_file_path)
             .await
@@ -441,7 +439,7 @@ mod test {
         let mut options = ProcessorOptions::default();
         options.recover_function_args = true;
 
-        let provider = Symbolizer::new(S3SymbolSupplier::new(store));
+        let provider = Symbolizer::new(S3SymbolSupplier::for_product(store, Some("demo")).await);
         let state = minidump_processor::process_minidump_with_options(&dump, &provider, options)
             .await
             .expect("Failed to process minidump");

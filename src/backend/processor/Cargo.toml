@@ -34,6 +34,7 @@ bytes.workspace = true
 fancy-regex.workspace = true
 log.workspace = true
 object_store.workspace = true
+futures.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 

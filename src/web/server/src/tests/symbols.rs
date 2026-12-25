@@ -26,8 +26,8 @@ async fn test_upload_symbol_all_contexts() {
         &app,
         &f,
         "POST",
-        |pid| format!("/products/{pid}/symbols"),
-        |_| Some(json!({"name": "crash.pdb", "arch": "x86_64"})),
+        |pid| format!("/products/{pid}/symbols?version=1.2.3&replace=true"),
+        |_| Some(json!(symbol_file("crash.pdb", "B001"))),
         StatusCode::OK,
     )
     .await;
@@ -118,8 +118,8 @@ async fn test_list_symbols() {
     // Seed one symbol
     app.call(
         "POST",
-        &format!("/products/{pid}/symbols"),
-        Some(json!({"name": "app.pdb", "arch": "x86_64"})),
+        &format!("/products/{pid}/symbols?version=1.2.3"),
+        Some(json!(symbol_file("app.pdb", "ABCD1"))),
         Some(&f.admin),
     )
     .await;
@@ -322,16 +322,19 @@ async fn test_list_symbols_referenced_by() {
     let (_, app_pdb) = app
         .call_json(
             "POST",
-            &format!("/products/{pid}/symbols"),
-            Some(json!({"name": "app.pdb", "arch": "x86_64"})),
+            &format!("/products/{pid}/symbols?version=1.2.3"),
+            Some(json!(symbol_file("app.pdb", "ABCD1"))),
             Some(&f.admin),
         )
         .await;
-    let app_debug_id = app_pdb["debugId"].as_str().expect("app.pdb debugId").to_string();
+    let app_debug_id = app_pdb["debugId"]
+        .as_str()
+        .expect("app.pdb debugId")
+        .to_string();
     app.call(
         "POST",
-        &format!("/products/{pid}/symbols"),
-        Some(json!({"name": "unused.pdb", "arch": "x86_64"})),
+        &format!("/products/{pid}/symbols?version=1.2.3"),
+        Some(json!(symbol_file("unused.pdb", "ABCD2"))),
         Some(&f.admin),
     )
     .await;
@@ -339,7 +342,8 @@ async fn test_list_symbols_referenced_by() {
     // Two distinct groups loaded this exact build of "app.pdb"; the second
     // has two crashes, which must still count as one referencing group.
     let g1 = create_test_crash_group(&app.db, pid).await;
-    create_test_crash_in_group_with_module(&app.db, pid, &g1, "app.pdb", &app_debug_id).await;
+    create_test_crash_in_group_with_module(&app.db, pid, &g1, r"C:\build\app.pdb", &app_debug_id)
+        .await;
 
     let g2 = create_test_crash_group(&app.db, pid).await;
     create_test_crash_in_group_with_module(&app.db, pid, &g2, "app.pdb", &app_debug_id).await;
@@ -393,16 +397,16 @@ async fn test_list_symbols_referenced_by_distinguishes_same_name_different_build
     let (_, build_a) = app
         .call_json(
             "POST",
-            &format!("/products/{pid}/symbols"),
-            Some(json!({"name": "workrave.pdb", "arch": "x86_64"})),
+            &format!("/products/{pid}/symbols?version=1.2.3"),
+            Some(json!(symbol_file("workrave.pdb", "ABCD3"))),
             Some(&f.admin),
         )
         .await;
     let (_, build_b) = app
         .call_json(
             "POST",
-            &format!("/products/{pid}/symbols"),
-            Some(json!({"name": "workrave.pdb", "arch": "x86_64"})),
+            &format!("/products/{pid}/symbols?version=1.2.3"),
+            Some(json!(symbol_file("workrave.pdb", "ABCD4"))),
             Some(&f.admin),
         )
         .await;
@@ -431,5 +435,167 @@ async fn test_list_symbols_referenced_by_distinguishes_same_name_different_build
     assert_eq!(
         row_b["referencedBy"], 0,
         "build_b shares a name with build_a but is a different build and was never loaded"
+    );
+}
+
+#[tokio::test]
+async fn upload_stores_real_breakpad_bytes_and_confirms_replacement() {
+    use object_store::{ObjectStoreExt, path::Path};
+
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[2].id;
+    let url = format!(
+        "/products/{pid}/symbols?version=1.11.6&channel=stable&commit=3097212&buildTag=release"
+    );
+    let bytes = include_str!("../../../../../dev/crash.sym");
+    let file = Some(json!(bytes));
+    let user = Some(f.non_admin.as_str());
+    let (status, row) = app.call_json("POST", &url, file, user).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = row["id"].as_str().unwrap();
+    let debug = "EE9E2672A6863B084C4C44205044422E1";
+    assert_eq!(row["debugId"], debug);
+    assert_eq!(row["name"], "crash.pdb");
+    assert_eq!(row["arch"], "x86_64");
+    assert_eq!(row["version"], "1.11.6");
+    assert_eq!(row["channel"], "stable");
+    assert_eq!(row["commit"], "3097212");
+    assert_eq!(row["buildTag"], "release");
+    let path = Path::from(format!("symbols/by-product/{pid}/crash.pdb/{debug}.sym"));
+    let other =
+        Path::from(format!("symbols/by-product/{}/crash.pdb/{debug}.sym", f.products[0].id));
+    let shared = Path::from(format!("symbols/crash.pdb-{debug}"));
+    for key in [&other, &shared] {
+        app.storage.put(key, "untouched".into()).await.unwrap();
+    }
+    let replacement = symbol_file("crash.pdb", debug);
+    let body = Some(json!(replacement));
+    assert_eq!(app.call("POST", &url, body.clone(), user).await, StatusCode::CONFLICT);
+    assert_eq!(app.storage.get(&path).await.unwrap().bytes().await.unwrap(), bytes);
+    let (status, new) = app
+        .call_json("POST", &format!("{url}&replace=true"), body, user)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(new["id"], id);
+    assert_eq!(app.storage.get(&path).await.unwrap().bytes().await.unwrap(), replacement);
+    let (_, rows) = app
+        .call_json("GET", &format!("/products/{pid}/symbols"), None, user)
+        .await;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(
+        app.call("DELETE", &format!("/symbols/{id}"), None, user)
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(matches!(
+        app.storage.head(&path).await,
+        Err(object_store::Error::NotFound { .. })
+    ));
+    for key in [&other, &shared] {
+        assert_eq!(app.storage.get(key).await.unwrap().bytes().await.unwrap(), "untouched");
+    }
+}
+
+#[tokio::test]
+async fn invalid_uploads_leave_no_rows_or_files() {
+    use futures::StreamExt;
+    use object_store::ObjectStore;
+
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[2].id;
+    let user = Some(f.non_admin.as_str());
+    let url = format!("/products/{pid}/symbols");
+    let upload = format!("{url}?version=1.11.6");
+    assert_eq!(
+        app.call("POST", &upload, Some(json!({"name":"workrave.pdb"})), user)
+            .await,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        app.call("POST", &url, Some(json!(symbol_file("workrave.pdb", "AB01"))), user)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    for invalid in [
+        "Microsoft C/C++ MSF 7.00".to_owned(),
+        "MODULE windows x86_64 AB01 workrave.pdb\n".to_owned(),
+        symbol_file("../workrave.pdb", "AB01"),
+        symbol_file("workrave.pdb", "invalid"),
+    ] {
+        assert_eq!(
+            app.call("POST", &upload, Some(json!(invalid)), user).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Send a stream without a declared length, as the SvelteKit proxy does.
+    let chunk = axum::body::Bytes::from(vec![0u8; 1024 * 1024]);
+    let stream =
+        futures::stream::iter((0..65).map(move |_| Ok::<_, std::io::Error>(chunk.clone())));
+    let request = Request::builder()
+        .method("POST")
+        .uri(&upload)
+        .header("origin", TEST_ORIGIN)
+        .header("cookie", f.non_admin.as_str())
+        .header("content-type", "application/octet-stream")
+        .body(Body::from_stream(stream))
+        .unwrap();
+    assert_eq!(app.send(request).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(app.storage.list(None).next().await.is_none());
+    assert_eq!(app.call_json("GET", &url, None, user).await.1, json!([]));
+}
+
+#[tokio::test]
+async fn replacing_an_automated_upload_keeps_shared_bytes_intact() {
+    use object_store::{ObjectStoreExt, path::Path};
+
+    let app = TestApp::new().await;
+    let f = Fixture::setup(&app).await;
+    let pid = &f.products[2].id;
+    let shared = "symbols/workrave.pdb-AB01";
+    let original = testware::create_test_symbols(
+        &app.db,
+        "windows",
+        "x86_64",
+        "AB01",
+        "workrave.pdb",
+        shared,
+        Some(pid.clone()),
+    )
+    .await;
+    app.storage
+        .put(&Path::from(shared), "shared".into())
+        .await
+        .unwrap();
+    let url = format!("/products/{pid}/symbols?version=1.11.6");
+    let file = symbol_file("workrave.pdb", "AB01").replace('\n', "\r\n");
+    let user = Some(f.non_admin.as_str());
+    assert_eq!(app.call("POST", &url, Some(json!(file)), user).await, StatusCode::CONFLICT);
+    let (status, row) = app
+        .call_json("POST", &format!("{url}&replace=true"), Some(json!(file)), user)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row["id"], original.id);
+    let new_path = Path::from(format!("symbols/by-product/{pid}/workrave.pdb/AB01.sym"));
+    assert_eq!(
+        app.storage
+            .get(&new_path)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+        file
+    );
+    assert_eq!(
+        app.storage
+            .get(&Path::from(shared))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+        "shared"
     );
 }

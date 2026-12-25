@@ -15,6 +15,32 @@ export const handle: Handle = async ({ event, resolve }) => {
   const { method } = event.request;
   const path = event.url.pathname + event.url.search;
 
+  // adapter-node has one body limit. Reserve the larger allowance for raw
+  // symbol uploads and keep ordinary form posts at the original 512 KiB.
+  if (MUTATING_METHODS.has(method) && event.request.body) {
+    const symbols = event.route.id === '/p/[product]/symbols/upload' &&
+      event.request.headers.get('content-type') === 'application/octet-stream';
+    const limit = symbols ? 64 * 1024 * 1024 : 512 * 1024;
+    const length = event.request.headers.get('content-length');
+    if (length !== null && Number(length) > limit) {
+      return new Response('Request body too large', { status: 413 });
+    }
+    if (!symbols && length === null) {
+      // A chunked form has no length header. Check its size before formData().
+      const reader = event.request.clone().body!.getReader();
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) {
+          void reader.cancel();
+          return new Response('Request body too large', { status: 413 });
+        }
+      }
+    }
+  }
+
   // --- CSRF: double-submit token ----------------------------------------
   // Ensure a readable token cookie exists, then require every mutating request
   // to echo it (x-csrf-token header, or a __csrf form field as a fallback).

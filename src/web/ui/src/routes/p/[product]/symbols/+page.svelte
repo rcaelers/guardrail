@@ -4,6 +4,7 @@
   import { browser } from '$app/env';
   import { page } from '$app/state';
   import type { PageProps } from './$types';
+  import SymbolUpload from './SymbolUpload.svelte';
   import Select from '#lib/components/Select.svelte';
   import { fmtDate } from '#lib/utils/format.js';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
@@ -11,7 +12,7 @@
 
   let { data, form }: PageProps = $props();
 
-  const canUpload = $derived(data.role === 'readwrite' || data.role === 'maintainer');
+  const canUpload = $derived(data.role === 'maintainer' || data.user?.isAdmin === true);
   const canDelete = $derived(data.role === 'maintainer');
   let selected = $state<string[]>([]);
   let lastSelectedIndex = $state<number | null>(null);
@@ -36,6 +37,7 @@
 
   $effect(() => {
     referenceFilterKey;
+    data.symbols;
     if (!browser) return;
 
     const controller = new AbortController();
@@ -75,10 +77,7 @@
   }
 
   let showUpload = $state(false);
-  let upName = $state('');
-  let upVersion = $state('');
-  let upArch = $state('x86_64');
-  let upFormat = $state('PDB');
+  let uploading = $state(false);
 
   function updateSelection(values: string[], checked: boolean) {
     const next = new Set(selected);
@@ -283,57 +282,18 @@
     {#if canUpload}
       <button
         type="button"
+        disabled={uploading}
+        aria-expanded={showUpload}
         onclick={() => showUpload = !showUpload}
         class="rounded-md bg-accent px-3 py-1.5 text-[13px] font-medium text-white"
-      >Upload</button>
+      >{showUpload ? 'Close upload' : 'Upload symbols'}</button>
     {/if}
   </div>
 
-  <!-- Upload panel (inline) -->
   {#if showUpload && canUpload}
-    <form
-      method="POST"
-      action="?/upload"
-      use:enhance={() => async ({ update }) => {
-        await update();
-        showUpload = false;
-        upName = ''; upVersion = '';
-      }}
-      class="flex shrink-0 flex-wrap items-end gap-3 border-b border-line dark:border-line-dark bg-surface-panel dark:bg-surface-panelDark px-5 py-3"
-    >
-      <label class="flex flex-col">
-        <span class="mb-1 text-[11px] uppercase tracking-wider text-ink-muted dark:text-ink-mutedDark">Name</span>
-        <input name="name" required bind:value={upName} placeholder="mylib.dll" class="w-[220px] rounded-md border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-3 py-1.5 text-[13px] outline-none" />
-      </label>
-      <label class="flex flex-col">
-        <span class="mb-1 text-[11px] uppercase tracking-wider text-ink-muted dark:text-ink-mutedDark">Version</span>
-        <input name="version" bind:value={upVersion} placeholder="1.0.0" class="w-[120px] rounded-md border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-3 py-1.5 text-[13px] outline-none" />
-      </label>
-      <label class="flex flex-col">
-        <span class="mb-1 text-[11px] uppercase tracking-wider text-ink-muted dark:text-ink-mutedDark">Arch</span>
-        <select name="arch" bind:value={upArch} class="rounded-md border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-2 py-1.5 text-[13px]">
-          {#each ['x86_64', 'x86', 'arm64'] as a}<option value={a}>{a}</option>{/each}
-        </select>
-      </label>
-      <label class="flex flex-col">
-        <span class="mb-1 text-[11px] uppercase tracking-wider text-ink-muted dark:text-ink-mutedDark">Format</span>
-        <select name="format" bind:value={upFormat} class="rounded-md border border-line dark:border-line-dark bg-surface dark:bg-surface-dark px-2 py-1.5 text-[13px]">
-          {#each ['PDB', 'dSYM', 'Breakpad', 'ELF'] as f}<option value={f}>{f}</option>{/each}
-        </select>
-      </label>
-      <div class="ml-auto flex gap-2">
-        <button
-          type="button"
-          onclick={() => showUpload = false}
-          class="rounded-md border border-line dark:border-line-dark bg-transparent px-3 py-1.5 text-[13px]"
-        >Cancel</button>
-
-        <button
-          type="submit"
-          class="rounded-md bg-accent px-3 py-1.5 text-[13px] font-medium text-white"
-        >Upload symbol</button>
-      </div>
-    </form>
+    {#key data.product.id}
+      <SymbolUpload product={data.product.id} symbols={data.symbols} bind:uploading onclose={() => showUpload = false} />
+    {/key}
   {/if}
 
   {#if form?.error}

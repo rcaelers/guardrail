@@ -390,31 +390,6 @@ async fn product_id_for_symbol(
         .ok_or_else(|| not_found(symbol_id))
 }
 
-/// Reduce an untrusted string to a safe single object-storage path segment:
-/// keep only `[A-Za-z0-9._-]`, replace anything else (including `/` and `\`)
-/// with `_`, and never allow a `..` traversal or an empty result.
-fn sanitize_path_segment(input: &str) -> String {
-    let out: String = input
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(128)
-        .collect();
-    // One pass suffices: replacing ".." with "_" can never form a new "..".
-    let out = out.replace("..", "_");
-    let trimmed = out.trim_matches('.').to_string();
-    if trimmed.is_empty() {
-        "unknown".to_string()
-    } else {
-        trimmed
-    }
-}
-
 async fn run_value(
     db: &Surreal<Any>,
     sql: &str,
@@ -3425,7 +3400,9 @@ struct SymbolsQuery {
 /// same module instead of crediting every version of a symbol with every
 /// crash group that ever loaded any build of it.
 fn debug_key(debug_file: &str, debug_id: &str) -> (String, String) {
-    (debug_file.to_lowercase(), debug_id.to_uppercase())
+    // Match the processor when the dump includes the whole Windows PDB path.
+    let name = debug_file.rsplit(['/', '\\']).next().unwrap_or(debug_file);
+    (name.to_lowercase(), debug_id.to_uppercase())
 }
 
 /// Maps (debug_file, debug_id) -> set of crash-group ids whose crashes
@@ -3554,81 +3531,8 @@ async fn list_symbols(
     Ok(Json(Value::Array(rows)))
 }
 
-#[derive(Deserialize)]
-struct UploadSymbolBody {
-    name: String,
-    arch: Option<String>,
-}
-
-async fn upload_symbol(
-    State(s): State<AppState>,
-    session: Session,
-    headers: HeaderMap,
-    Path(pid): Path<String>,
-    Json(body): Json<UploadSymbolBody>,
-) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::access::require_product_maintainer(&session, &headers, &s.repo.db, &pid)
-        .await
-        .map_err(access_err)?;
-    let db = s.user_db(&session).await?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let module_id = body.name;
-    let build_id = uuid::Uuid::new_v4().to_string();
-    // `module_id` is client-supplied; never interpolate it raw into a storage
-    // key or it could escape the `symbols/` prefix via `/` or `..`.
-    let storage_path = format!("symbols/{}-{build_id}", sanitize_path_segment(&module_id));
-
-    let rows = run_value(
-        &db,
-        &format!(
-            "CREATE type::record('symbols', $id) CONTENT {{
-            product_id: type::record('products', $pid),
-            os: '',
-            arch: $arch,
-            build_id: $build_id,
-            module_id: $module_id,
-            storage_path: $storage_path,
-            version: '',
-            channel: '',
-            commit: '',
-            build_tag: '',
-            created_at: time::now(),
-            updated_at: time::now()
-        }} RETURN {SYMBOL_PROJ}"
-        ),
-        vec![
-            ("id", Value::String(id)),
-            ("pid", Value::String(pid)),
-            ("arch", Value::String(body.arch.unwrap_or_else(|| "x86_64".into()))),
-            ("build_id", Value::String(build_id)),
-            ("module_id", Value::String(module_id)),
-            ("storage_path", Value::String(storage_path)),
-        ],
-    )
-    .await?;
-    rows.into_iter()
-        .next()
-        .map(Json)
-        .ok_or_else(|| bad("create failed"))
-}
-
-async fn delete_symbol(
-    State(s): State<AppState>,
-    session: Session,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    crate::access::require_session(&session)
-        .await
-        .map_err(access_err)?;
-    let product_id = product_id_for_symbol(&s.repo.db, &id).await?;
-    crate::access::require_product_maintainer(&session, &headers, &s.repo.db, &product_id)
-        .await
-        .map_err(access_err)?;
-    let db = s.user_db(&session).await?;
-    run_value(&db, "DELETE type::record('symbols', $id)", vec![("id", Value::String(id))]).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
+mod symbol_upload;
+use symbol_upload::{delete_symbol, upload_symbol};
 
 // --------------------------------------------------------------------
 // API tokens
@@ -4058,20 +3962,6 @@ mod tests {
             source: Box::new(std::io::Error::other("connection reset")),
         };
         assert!(!delete_error_is_not_found(&error));
-    }
-
-    #[test]
-    fn sanitize_path_segment_blocks_traversal_and_separators() {
-        assert_eq!(sanitize_path_segment("libfoo.so"), "libfoo.so");
-        assert_eq!(sanitize_path_segment("ABC123-_."), "ABC123-_");
-        // Path separators and traversal are neutralized.
-        assert!(!sanitize_path_segment("../../etc/passwd").contains('/'));
-        assert!(!sanitize_path_segment("../../etc/passwd").contains(".."));
-        assert!(!sanitize_path_segment("a/b\\c").contains(['/', '\\']));
-        // Never empty, never a traversal.
-        assert_eq!(sanitize_path_segment(""), "unknown");
-        let dots = sanitize_path_segment("...");
-        assert!(!dots.is_empty() && !dots.contains(".."));
     }
 
     #[test]
